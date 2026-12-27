@@ -318,6 +318,13 @@ async def publish_scheduled_post(
             return post
 
         tt_init_url = "https://open.tiktokapis.com/v2/post/publish/video/init/"
+        tt_inbox_url = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
+        source_info = {
+            "source": "FILE_UPLOAD",
+            "video_size": video_size,
+            "chunk_size": video_size,
+            "total_chunk_count": 1,
+        }
         tt_payload = {
             "post_info": {
                 "title": (_format_post_body(post) or post.title or "KlipDesk Video")[:2200],
@@ -326,23 +333,40 @@ async def publish_scheduled_post(
                 "disable_comment": False,
                 "disable_stitch": False,
             },
-            "source_info": {
-                "source": "FILE_UPLOAD",
-                "video_size": video_size,
-                "chunk_size": video_size,
-                "total_chunk_count": 1,
-            },
+            "source_info": source_info,
+        }
+        tt_headers = {
+            "Authorization": f"Bearer {oauth_token}",
+            "Content-Type": "application/json; charset=UTF-8",
         }
         try:
             async with httpx.AsyncClient(timeout=300.0) as client:
                 init_resp = await client.post(
                     tt_init_url,
-                    headers={
-                        "Authorization": f"Bearer {oauth_token}",
-                        "Content-Type": "application/json; charset=UTF-8",
-                    },
+                    headers=tt_headers,
                     json=tt_payload,
                 )
+                used_inbox_fallback = False
+                if (
+                    init_resp.status_code == 403
+                    and "unaudited_client_can_only_post_to_private_accounts" in init_resp.text
+                ):
+                    # Try TikTok Inbox/Draft endpoint (video.upload scope) for unaudited/sandbox clients
+                    inbox_resp = await client.post(
+                        tt_inbox_url,
+                        headers=tt_headers,
+                        json={"source_info": source_info},
+                    )
+                    if inbox_resp.status_code < 400:
+                        init_resp = inbox_resp
+                        used_inbox_fallback = True
+                    elif "unaudited_client_can_only_post_to_private_accounts" in inbox_resp.text:
+                        raise RuntimeError(
+                            "Aplikasi TikTok Sandbox/belum diaudit hanya diizinkan upload ke akun TikTok berstatus Private. "
+                            "Aktifkan 'Akun Privat' sementara di pengaturan privasi akun TikTok tes Anda (atau ajukan Audit Direct Post di TikTok Developer Portal), lalu coba Publish lagi."
+                        )
+                    else:
+                        init_resp = inbox_resp
                 if init_resp.status_code >= 400:
                     raise RuntimeError(
                         f"TikTok init upload gagal ({init_resp.status_code}): {init_resp.text[:300]}"
@@ -375,7 +399,7 @@ async def publish_scheduled_post(
 
             post.status = "published"
             post.publish_url = (
-                f"https://www.tiktok.com/creator-center/content?publish_id={publish_id}"
+                f"https://www.tiktok.com/creator-center/content?publish_id={publish_id}&mode={'inbox' if used_inbox_fallback else 'direct'}"
                 if publish_id
                 else "https://www.tiktok.com/"
             )
