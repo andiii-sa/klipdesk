@@ -312,7 +312,9 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
     return Boolean(metaAppId.trim() && (metaAppSecret.trim() || settings?.has_meta_app_secret));
   };
 
-  const handleConnectOAuth = async (provider: OAuthProvider) => {
+  const [lastCopiedOauthUrl, setLastCopiedOauthUrl] = useState<{ label: string; url: string } | null>(null);
+
+  const handleConnectOAuth = async (provider: OAuthProvider, copyOnly = false) => {
     const meta = OAUTH_PLATFORM_META.find((m) => m.provider === provider);
     const label = meta?.label || provider;
     const status = oauthStatuses.find((s) => s.provider === provider);
@@ -327,21 +329,41 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
 
     setBusyOauthProvider(provider);
     setOauthFeedback(null);
+    setLastCopiedOauthUrl(null);
     try {
       if (!status?.has_client_config && hasFormClientConfigForProvider(provider)) {
         const updated = await api.updateSettings(buildSettingsPayload());
         onSaved(updated);
       }
       const res = await api.startOAuth(provider);
-      if (window.klipdeskDesktop?.openExternal) {
-        await window.klipdeskDesktop.openExternal(res.auth_url);
+      if (copyOnly) {
+        let copied = false;
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(res.auth_url);
+            copied = true;
+          }
+        } catch {
+          copied = false;
+        }
+        setLastCopiedOauthUrl({ label, url: res.auth_url });
+        setOauthFeedback({
+          kind: "ok",
+          text: copied
+            ? `Link login ${label} disalin ke clipboard. Tempel di browser atau jendela Incognito yang sesuai akun Anda.`
+            : `Link login ${label} siap disalin di kotak bawah. Tempel di browser atau jendela Incognito yang sesuai akun Anda.`,
+        });
       } else {
-        window.open(res.auth_url, "_blank", "noopener,noreferrer");
+        if (window.klipdeskDesktop?.openExternal) {
+          await window.klipdeskDesktop.openExternal(res.auth_url);
+        } else {
+          window.open(res.auth_url, "_blank", "noopener,noreferrer");
+        }
+        setOauthFeedback({
+          kind: "ok",
+          text: `Halaman otorisasi ${label} dibuka di browser. Selesaikan izin akun dan status akan terbarui otomatis.`,
+        });
       }
-      setOauthFeedback({
-        kind: "ok",
-        text: `Halaman otorisasi ${label} dibuka di browser. Selesaikan izin akun dan status akan terbarui otomatis.`,
-      });
     } catch (err) {
       setOauthFeedback({
         kind: "error",
@@ -809,8 +831,21 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
               <div
                 className={oauthFeedback.kind === "error" ? "banner-notice banner-error" : "export-ready-box"}
                 role="status"
+                style={{ display: "flex", flexDirection: "column", gap: 6 }}
               >
                 <span style={{ fontSize: 12.5 }}>{oauthFeedback.text}</span>
+                {lastCopiedOauthUrl && (
+                  <input
+                    type="text"
+                    readOnly
+                    className="text-input mono"
+                    value={lastCopiedOauthUrl.url}
+                    aria-label={`Link otorisasi ${lastCopiedOauthUrl.label}`}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onClick={(e) => e.currentTarget.select()}
+                    style={{ fontSize: 11.5 }}
+                  />
+                )}
               </div>
             )}
 
@@ -847,14 +882,25 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
                           {isBusy ? "Memutuskan..." : "Putuskan"}
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-xs"
-                          disabled={isBusy}
-                          onClick={() => void handleConnectOAuth(item.provider)}
-                        >
-                          {isBusy ? "Membuka..." : "Hubungkan 1-Klik"}
-                        </button>
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-xs"
+                            disabled={isBusy}
+                            onClick={() => void handleConnectOAuth(item.provider, false)}
+                          >
+                            {isBusy ? "Membuka..." : "Hubungkan 1-Klik"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            disabled={isBusy}
+                            onClick={() => void handleConnectOAuth(item.provider, true)}
+                            title="Buat dan salin link login OAuth untuk ditempel di browser atau jendela Incognito"
+                          >
+                            Salin Link
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>

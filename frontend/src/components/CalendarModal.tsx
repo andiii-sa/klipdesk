@@ -218,7 +218,7 @@ export function CalendarModal({
     void loadOauthStatuses();
   }, [open, oauthRefreshNonce, loadOauthStatuses]);
 
-  const handleQuickConnectOAuth = async (provider: OAuthProvider) => {
+  const handleQuickConnectOAuth = async (provider: OAuthProvider, copyOnly = false) => {
     const label = COMPACT_OAUTH_PLATFORMS.find((p) => p.provider === provider)?.label || provider;
     const status = oauthStatuses.find((s) => s.provider === provider);
     if (status && !status.has_client_config) {
@@ -231,14 +231,25 @@ export function CalendarModal({
     setFeedback(null);
     try {
       const res = await api.startOAuth(provider);
-      if (window.klipdeskDesktop?.openExternal) {
-        await window.klipdeskDesktop.openExternal(res.auth_url);
+      if (copyOnly) {
+        try {
+          await navigator.clipboard?.writeText(res.auth_url);
+        } catch {
+          // Ignore clipboard error; user can still copy from Settings
+        }
+        const msg = `Link login ${label} disalin ke clipboard. Tempel di browser atau jendela Incognito.`;
+        setFeedback({ kind: "ok", text: msg });
+        onToast?.(msg);
       } else {
-        window.open(res.auth_url, "_blank", "noopener,noreferrer");
+        if (window.klipdeskDesktop?.openExternal) {
+          await window.klipdeskDesktop.openExternal(res.auth_url);
+        } else {
+          window.open(res.auth_url, "_blank", "noopener,noreferrer");
+        }
+        const msg = `Otorisasi ${label} dibuka di browser. Status akan otomatis diperbarui setelah izin disetujui.`;
+        setFeedback({ kind: "ok", text: msg });
+        onToast?.(msg);
       }
-      const msg = `Otorisasi ${label} dibuka di browser. Status akan otomatis diperbarui setelah izin disetujui.`;
-      setFeedback({ kind: "ok", text: msg });
-      onToast?.(msg);
     } catch (err) {
       const msg = err instanceof Error ? err.message : `Gagal memulai koneksi OAuth ${label}.`;
       setFeedback({ kind: "error", text: msg });
@@ -430,14 +441,25 @@ export function CalendarModal({
                 {connected ? (
                   <span className="oauth-status-badge connected mono">Terhubung</span>
                 ) : (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-xs"
-                    disabled={isBusy}
-                    onClick={() => void handleQuickConnectOAuth(item.provider)}
-                  >
-                    {isBusy ? "Membuka..." : "Hubungkan 1-Klik"}
-                  </button>
+                  <div style={{ display: "flex", gap: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-xs"
+                      disabled={isBusy}
+                      onClick={() => void handleQuickConnectOAuth(item.provider, false)}
+                    >
+                      {isBusy ? "Membuka..." : "Hubungkan 1-Klik"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      disabled={isBusy}
+                      onClick={() => void handleQuickConnectOAuth(item.provider, true)}
+                      title="Salin link login OAuth ke clipboard"
+                    >
+                      Salin Link
+                    </button>
+                  </div>
                 )}
               </div>
             );
