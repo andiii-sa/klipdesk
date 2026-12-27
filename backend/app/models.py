@@ -521,6 +521,7 @@ class CleanupStorageRequest(BaseModel):
     delete_audio_wavs: bool = True
     delete_unused_watermarks: bool = True
     delete_temp_renders: bool = True
+    delete_exports: bool = False
 
 
 class CreateManualClipRequest(BaseModel):
@@ -536,7 +537,7 @@ class UpdateTranscriptSegmentRequest(BaseModel):
 
 
 class BatchClipsRequest(BaseModel):
-    clip_ids: list[str]
+    clip_ids: list[str] = Field(default_factory=list)
 
 
 class BatchApplyStyleRequest(BaseModel):

@@ -279,6 +279,113 @@ def _unlink_safe(path: Path) -> None:
         pass
 
 
+def _normalize_export_relname(raw_name: str) -> Optional[str]:
+    rel = raw_name.strip()
+    if rel.startswith("exports/"):
+        rel = rel[len("exports/") :]
+    if not rel or rel.startswith(("/", "\\")) or "\\" in rel or ".." in Path(rel).parts:
+        return None
+    return rel
+
+
+def _safe_delete_export_file(exports_dir: Path, raw_name: Optional[str]) -> tuple[int, int]:
+    if not raw_name:
+        return 0, 0
+    rel = _normalize_export_relname(raw_name)
+    if not rel:
+        return 0, 0
+    exports_root = exports_dir.resolve()
+    target = (exports_root / rel).resolve()
+    if not target.is_relative_to(exports_root) or target == exports_root:
+        return 0, 0
+    if not target.exists() or not target.is_file():
+        return 0, 0
+    try:
+        size = target.stat().st_size
+        target.unlink()
+        return size, 1
+    except OSError:
+        return 0, 0
+
+
+def _delete_clip_render_files(
+    exports_dir: Path,
+    clip: ClipItem,
+    scope: Literal["main", "ab", "multi_ratio", "all"] = "all",
+    filename: Optional[str] = None,
+) -> tuple[int, int]:
+    """Delete rendered export files for a clip inside exports_dir and reset corresponding metadata."""
+    freed_bytes = 0
+    removed_files = 0
+
+    target_rel: Optional[str] = None
+    if filename is not None and filename.strip():
+        target_rel = _normalize_export_relname(filename)
+        if not target_rel:
+            raise HTTPException(status_code=400, detail="Path file tidak valid.")
+        exports_root = exports_dir.resolve()
+        candidate = (exports_root / target_rel).resolve()
+        if not candidate.is_relative_to(exports_root) or candidate == exports_root:
+            raise HTTPException(status_code=400, detail="Path file tidak valid.")
+
+    def _unlink_one(raw_name: Optional[str]) -> None:
+        nonlocal freed_bytes, removed_files
+        b, n = _safe_delete_export_file(exports_dir, raw_name)
+        freed_bytes += b
+        removed_files += n
+
+    if scope in ("main", "all"):
+        _unlink_one(clip.render_output)
+        _unlink_one(f"clip_{clip.id}_pack.zip")
+        _unlink_one(f"pack_{clip.id}.zip")
+        clip.render_status = "idle"
+        clip.render_progress = 0
+        clip.render_output = None
+        clip.render_error = None
+
+    if scope == "ab":
+        if target_rel is not None:
+            remaining_ab = []
+            for item in clip.ab_renders:
+                if _normalize_export_relname(item.filename) == target_rel:
+                    _unlink_one(item.filename)
+                else:
+                    remaining_ab.append(item)
+            clip.ab_renders = remaining_ab
+        else:
+            for item in clip.ab_renders:
+                _unlink_one(item.filename)
+            clip.ab_renders = []
+
+    if scope == "multi_ratio":
+        if target_rel is not None:
+            remaining_mr = []
+            for item in clip.multi_ratio_renders:
+                if _normalize_export_relname(item.filename) == target_rel:
+                    _unlink_one(item.filename)
+                else:
+                    remaining_mr.append(item)
+            clip.multi_ratio_renders = remaining_mr
+        else:
+            for item in clip.multi_ratio_renders:
+                _unlink_one(item.filename)
+            clip.multi_ratio_renders = []
+
+    if scope == "all":
+        for item in clip.ab_renders:
+            _unlink_one(item.filename)
+        clip.ab_renders = []
+
+        for item in clip.multi_ratio_renders:
+            _unlink_one(item.filename)
+        clip.multi_ratio_renders = []
+
+        _unlink_one(clip.cover_filename)
+        clip.cover_filename = None
+
+    return freed_bytes, removed_files
+
+
 def _font_display_name(filename: str) -> str:
     stem = Path(filename).stem
     stripped = re.sub(r"^[0-9a-fA-F]{6,16}[_-]+", "", stem)
@@ -533,6 +640,7 @@ async def storage_cleanup_endpoint(req: CleanupStorageRequest):
         delete_audio_wavs=req.delete_audio_wavs,
         delete_unused_watermarks=req.delete_unused_watermarks,
         delete_temp_renders=req.delete_temp_renders,
+        delete_exports=req.delete_exports,
     )
     events.publish("storage_updated", result)
     return result
@@ -1028,6 +1136,47 @@ async def batch_captions_clips_endpoint(project_id: str, req: BatchClipsRequest)
     return {"started": True, "project_id": project_id, "clip_ids": valid_ids, "count": len(valid_ids)}
 
 
+@app.post("/api/projects/{project_id}/batch/delete-renders")
+def batch_delete_renders_endpoint(
+    project_id: str,
+    req: BatchClipsRequest = Body(default_factory=BatchClipsRequest),
+):
+    total_freed = 0
+    total_removed = 0
+    exports_dir = project_dir(project_id) / "exports"
+
+    def _delete_batch(proj: Project) -> None:
+        nonlocal total_freed, total_removed
+        target_set = set(req.clip_ids) if req.clip_ids else None
+        for clip in proj.clips:
+            if target_set is not None and clip.id not in target_set:
+                continue
+            if clip.render_status == "rendering":
+                continue
+            freed, removed = _delete_clip_render_files(exports_dir, clip, scope="all")
+            total_freed += freed
+            total_removed += removed
+
+    updated_project = mutate_project(project_id, _delete_batch)
+    if not updated_project:
+        raise HTTPException(status_code=404, detail="Proyek tidak ditemukan.")
+
+    events.publish(
+        "project_updated",
+        {
+            "project_id": project_id,
+            "kind": "batch_delete_renders",
+            "freed_bytes": total_freed,
+            "removed_files": total_removed,
+        },
+    )
+    return {
+        "freed_bytes": total_freed,
+        "removed_files": total_removed,
+        "project": updated_project.model_dump(),
+    }
+
+
 @app.post("/api/projects/{project_id}/batch/apply-style")
 def batch_apply_style_endpoint(project_id: str, req: BatchApplyStyleRequest):
     updated_count = 0
@@ -1451,6 +1600,58 @@ async def render_clip_endpoint(project_id: str, clip_id: str):
         raise HTTPException(status_code=404, detail="Klip tidak ditemukan.")
     spawn_background_task(run_render_clip(project_id, clip_id))
     return {"started": True, "clip_id": clip_id}
+
+
+@app.delete("/api/projects/{project_id}/clips/{clip_id}/render")
+def delete_clip_render_endpoint(
+    project_id: str,
+    clip_id: str,
+    scope: Literal["main", "ab", "multi_ratio", "all"] = "all",
+    filename: Optional[str] = None,
+):
+    freed_bytes = 0
+    removed_files = 0
+    saved_clip: list[ClipItem] = []
+    exports_dir = project_dir(project_id) / "exports"
+
+    def _delete_render(proj: Project) -> None:
+        nonlocal freed_bytes, removed_files
+        clip = next((c for c in proj.clips if c.id == clip_id), None)
+        if not clip:
+            raise HTTPException(status_code=404, detail="Klip tidak ditemukan.")
+        if clip.render_status == "rendering":
+            raise HTTPException(
+                status_code=409,
+                detail="Klip sedang dirender. Tunggu hingga selesai sebelum menghapus hasil render.",
+            )
+        freed_bytes, removed_files = _delete_clip_render_files(
+            exports_dir,
+            clip,
+            scope=scope,
+            filename=filename,
+        )
+        saved_clip.append(clip)
+
+    updated_proj = mutate_project(project_id, _delete_render)
+    if not updated_proj or not saved_clip:
+        raise HTTPException(status_code=404, detail="Proyek tidak ditemukan.")
+
+    events.publish(
+        "clip_updated",
+        {
+            "project_id": project_id,
+            "clip_id": clip_id,
+            "kind": "delete_render",
+            "scope": scope,
+            "freed_bytes": freed_bytes,
+            "removed_files": removed_files,
+        },
+    )
+    return {
+        "freed_bytes": freed_bytes,
+        "removed_files": removed_files,
+        "clip": saved_clip[0].model_dump(),
+    }
 
 
 @app.post("/api/projects/{project_id}/clips/{clip_id}/detect-fillers")

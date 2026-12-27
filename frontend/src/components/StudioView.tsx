@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, formatDurationShort, formatTimecode } from "../api/client";
+import { api, formatBytes, formatDurationShort, formatTimecode } from "../api/client";
 import { useClipHistory, useUndoRedoShortcut } from "../hooks/useClipHistory";
 import type {
   BrollCue,
@@ -159,6 +159,7 @@ export function StudioView({
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
   const [batchRendering, setBatchRendering] = useState(false);
   const [batchCaptioning, setBatchCaptioning] = useState(false);
+  const [batchDeletingRenders, setBatchDeletingRenders] = useState(false);
   const [deletingClipId, setDeletingClipId] = useState<string | null>(null);
 
   const isApplyingHistoryRef = useRef(false);
@@ -517,6 +518,32 @@ export function StudioView({
     }
   };
 
+  const handleBatchDeleteRenders = async () => {
+    if (selectedBatchIds.length === 0) return;
+    if (
+      !window.confirm(
+        `Hapus semua file hasil render untuk ${selectedBatchIds.length} klip terpilih? Video sumber dan pengaturan klip tetap aman.`,
+      )
+    ) {
+      return;
+    }
+    setBatchDeletingRenders(true);
+    try {
+      const res = await api.batchDeleteClipRenders(project.id, selectedBatchIds);
+      onProjectUpdate(res.project);
+      const freedText = formatBytes(res.freed_bytes);
+      onToast(
+        res.removed_files > 0
+          ? `Berhasil menghapus ${res.removed_files} file render (${freedText} dibebaskan).`
+          : "Tidak ada file hasil render pada klip terpilih.",
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Gagal menghapus hasil render batch.", true);
+    } finally {
+      setBatchDeletingRenders(false);
+    }
+  };
+
   const handleReanalyze = async (targetClips: number, customAngle: string) => {
     setReanalyzing(true);
     try {
@@ -766,7 +793,7 @@ export function StudioView({
                     type="button"
                     className="btn btn-primary btn-xs"
                     onClick={() => void handleBatchRender()}
-                    disabled={batchRendering}
+                    disabled={batchRendering || batchDeletingRenders}
                   >
                     {batchRendering ? "Merender..." : "Render Terpilih"}
                   </button>
@@ -774,9 +801,22 @@ export function StudioView({
                     type="button"
                     className="btn btn-xs"
                     onClick={() => void handleBatchCaptions()}
-                    disabled={batchCaptioning}
+                    disabled={batchCaptioning || batchDeletingRenders}
                   >
                     {batchCaptioning ? "Membuat..." : "Caption AI Terpilih"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-xs"
+                    onClick={() => void handleBatchDeleteRenders()}
+                    disabled={
+                      selectedBatchIds.length === 0 ||
+                      batchDeletingRenders ||
+                      batchRendering ||
+                      batchCaptioning
+                    }
+                  >
+                    {batchDeletingRenders ? "Menghapus..." : "Hapus Render"}
                   </button>
                 </div>
               )}

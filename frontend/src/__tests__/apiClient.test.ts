@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api,
+  batchDeleteClipRenders,
   bgmUrl,
+  cleanupStorage,
   createScheduledPost,
   createStitchedClip,
+  deleteClipRender,
   detectFillers,
   enqueueAutopilotJobs,
   generateClipDub,
@@ -363,6 +366,82 @@ describe("API HTTP request contracts", () => {
     expect(url).toBe("/api/calendar");
     expect(init?.method).toBe("POST");
     expect(JSON.parse(String(init?.body))).toEqual(payload);
+  });
+
+  it("deleteClipRender sends DELETE with scope and optional encoded filename", async () => {
+    fetchMock.mockResolvedValueOnce(
+      mockJsonResponse({
+        freed_bytes: 5242880,
+        removed_files: 3,
+        clip: { id: "clip#2", render_output: null, render_status: "idle" },
+      }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      mockJsonResponse({
+        freed_bytes: 1048576,
+        removed_files: 1,
+        clip: { id: "clip#2", ab_renders: [] },
+      }),
+    );
+
+    const resAll = await deleteClipRender("proj 1/a", "clip#2");
+    expect(resAll.removed_files).toBe(3);
+    expect(resAll.freed_bytes).toBe(5242880);
+    expect(resAll.clip.id).toBe("clip#2");
+
+    const [url1, init1] = fetchMock.mock.calls[0];
+    expect(url1).toBe("/api/projects/proj%201%2Fa/clips/clip%232/render?scope=all");
+    expect(init1?.method).toBe("DELETE");
+
+    const resAb = await deleteClipRender("proj 1/a", "clip#2", "ab", "hook variant A+1.mp4");
+    expect(resAb.removed_files).toBe(1);
+    expect(resAb.freed_bytes).toBe(1048576);
+
+    const [url2, init2] = fetchMock.mock.calls[1];
+    expect(url2).toBe(
+      "/api/projects/proj%201%2Fa/clips/clip%232/render?scope=ab&filename=hook%20variant%20A%2B1.mp4",
+    );
+    expect(init2?.method).toBe("DELETE");
+  });
+
+  it("batchDeleteClipRenders posts clip_ids to /batch/delete-renders", async () => {
+    fetchMock.mockResolvedValueOnce(
+      mockJsonResponse({
+        freed_bytes: 12582912,
+        removed_files: 4,
+        project: { id: "proj-1", clips: [] },
+      }),
+    );
+
+    const res = await batchDeleteClipRenders("proj-1", ["clip-1", "clip-2"]);
+    expect(res.removed_files).toBe(4);
+    expect(res.freed_bytes).toBe(12582912);
+    expect(res.project.id).toBe("proj-1");
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/projects/proj-1/batch/delete-renders");
+    expect(init?.method).toBe("POST");
+    expect(init?.headers).toEqual({ "Content-Type": "application/json" });
+    expect(JSON.parse(String(init?.body))).toEqual({ clip_ids: ["clip-1", "clip-2"] });
+  });
+
+  it("cleanupStorage posts delete_exports option to /api/storage/cleanup", async () => {
+    fetchMock.mockResolvedValueOnce(
+      mockJsonResponse({
+        freed_bytes: 20971520,
+        removed_files: 7,
+      }),
+    );
+
+    const res = await cleanupStorage({ delete_exports: true });
+    expect(res.freed_bytes).toBe(20971520);
+    expect(res.removed_files).toBe(7);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/storage/cleanup");
+    expect(init?.method).toBe("POST");
+    expect(init?.headers).toEqual({ "Content-Type": "application/json" });
+    expect(JSON.parse(String(init?.body))).toEqual({ delete_exports: true });
   });
 
   it("throws Error with JSON detail when server responds with 400 or 500", async () => {

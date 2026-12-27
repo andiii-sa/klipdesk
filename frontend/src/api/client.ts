@@ -2,6 +2,7 @@ import type {
   AbHookRender,
   AppSettings,
   AspectRatio,
+  BatchDeleteRendersResult,
   BatchJobItem,
   BgmItem,
   BrandKit,
@@ -10,6 +11,7 @@ import type {
   CameraShot,
   ClipItem,
   ClipSearchResultItem,
+  DeleteRenderResult,
   DubMixMode,
   ExportPackResponse,
   FontAssetItem,
@@ -228,15 +230,16 @@ export const api = {
 
   getStorageStats: () => request<StorageStats>("/api/storage/stats"),
 
-  cleanupStorage: (payload: {
-    delete_audio_wavs: boolean;
-    delete_unused_watermarks: boolean;
-    delete_temp_renders: boolean;
+  cleanupStorage: (options?: {
+    delete_audio_wavs?: boolean;
+    delete_unused_watermarks?: boolean;
+    delete_temp_renders?: boolean;
+    delete_exports?: boolean;
   }) =>
     request<StorageCleanupResult>("/api/storage/cleanup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(options ?? {}),
     }),
 
   getSettings: () => request<AppSettings>("/api/settings"),
@@ -484,6 +487,17 @@ export const api = {
       { method: "POST" },
     ),
 
+  deleteClipRender: (
+    projectId: string,
+    clipId: string,
+    scope: "main" | "ab" | "multi_ratio" | "all" = "all",
+    filename?: string,
+  ): Promise<DeleteRenderResult> =>
+    request<DeleteRenderResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/clips/${encodeURIComponent(clipId)}/render?scope=${scope}${filename ? `&filename=${encodeURIComponent(filename)}` : ""}`,
+      { method: "DELETE" },
+    ),
+
   listBrandKits: () => request<BrandKit[]>("/api/brand-kits"),
 
   createBrandKit: (payload: Omit<BrandKit, "id">) =>
@@ -557,6 +571,19 @@ export const api = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ source_clip_id: sourceClipId, target_clip_ids: targetClipIds }),
+      },
+    ),
+
+  batchDeleteClipRenders: (
+    projectId: string,
+    clipIds: string[],
+  ): Promise<BatchDeleteRendersResult> =>
+    request<BatchDeleteRendersResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/batch/delete-renders`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clip_ids: clipIds }),
       },
     ),
 
@@ -867,6 +894,9 @@ export const api = {
   getTikTokCreatorInfo: () => request<TikTokCreatorInfo>("/api/oauth/tiktok/creator-info"),
 };
 
+export const cleanupStorage = api.cleanupStorage;
+export const deleteClipRender = api.deleteClipRender;
+export const batchDeleteClipRenders = api.batchDeleteClipRenders;
 export const detectFillers = api.detectFillers;
 export const updateWordCuts = api.updateWordCuts;
 export const renderAbHooks = api.renderAbHooks;

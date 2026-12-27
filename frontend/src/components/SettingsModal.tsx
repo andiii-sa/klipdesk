@@ -96,6 +96,7 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
   const [loadingStorage, setLoadingStorage] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [cleaningStorage, setCleaningStorage] = useState(false);
+  const [deleteExports, setDeleteExports] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -161,6 +162,7 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
 
   useEffect(() => {
     if (!open) return;
+    setDeleteExports(false);
     void loadStorageStats();
     void loadOauthStatus();
     setOauthFeedback(null);
@@ -428,6 +430,12 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
   };
 
   const handleCleanupStorage = async () => {
+    if (deleteExports) {
+      const confirmed = window.confirm(
+        "Hapus juga seluruh file MP4 hasil render dari semua proyek? Video sumber dan transkrip tetap aman.",
+      );
+      if (!confirmed) return;
+    }
     setCleaningStorage(true);
     setFeedback(null);
     try {
@@ -435,14 +443,16 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
         delete_audio_wavs: true,
         delete_unused_watermarks: true,
         delete_temp_renders: true,
+        delete_exports: deleteExports,
       });
       await loadStorageStats();
+      setDeleteExports(false);
       const freedText = formatBytes(res.freed_bytes);
       setFeedback({
         kind: "ok",
         text:
           res.removed_files > 0
-            ? `Pembersihan selesai: ${freedText} dibebaskan (${res.removed_files} file cache/temp dihapus).`
+            ? `Pembersihan selesai: ${freedText} dibebaskan (${res.removed_files} file dihapus).`
             : "Penyimpanan sudah bersih. Tidak ada cache audio atau file temp berlebih.",
       });
     } catch (err) {
@@ -454,6 +464,10 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
       setCleaningStorage(false);
     }
   };
+
+  const totalExportsBytes = storageStats
+    ? (storageStats.exports_bytes ?? storageStats.projects.reduce((s, p) => s + p.exports_bytes, 0))
+    : 0;
 
   return (
     <dialog
@@ -766,10 +780,17 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
               <span className="field-hint">Menghitung pemakaian disk lokal...</span>
             ) : storageStats ? (
               <>
-                <div className="storage-stats-grid">
+                <div
+                  className="storage-stats-grid"
+                  style={{ gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))" }}
+                >
                   <div className="storage-stat-tile">
                     <span className="field-hint">Total Disk Terpakai</span>
                     <strong className="mono">{formatBytes(storageStats.total_bytes)}</strong>
+                  </div>
+                  <div className="storage-stat-tile">
+                    <span className="field-hint">Hasil Render (Exports)</span>
+                    <strong className="mono">{formatBytes(totalExportsBytes)}</strong>
                   </div>
                   <div className="storage-stat-tile">
                     <span className="field-hint">Cache Audio WAV</span>
@@ -789,14 +810,28 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
               <span className="field-hint">Statistik penyimpanan belum tersedia.</span>
             )}
 
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={deleteExports}
+                onChange={(e) => setDeleteExports(e.target.checked)}
+                disabled={cleaningStorage || loadingStorage}
+              />
+              <span>Ikut hapus semua file hasil render MP4 (exports)</span>
+            </label>
+
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
               <button
                 type="button"
-                className="btn btn-sm"
+                className={`btn btn-sm ${deleteExports ? "btn-danger" : ""}`}
                 onClick={() => void handleCleanupStorage()}
                 disabled={cleaningStorage || loadingStorage}
               >
-                {cleaningStorage ? "Membersihkan Cache..." : "Bersihkan Cache Audio & Temp"}
+                {cleaningStorage
+                  ? "Membersihkan..."
+                  : deleteExports
+                    ? "Bersihkan Cache & Hasil Render MP4"
+                    : "Bersihkan Cache Audio & Temp"}
               </button>
               {window.klipdeskDesktop?.openLogsFolder && (
                 <button
@@ -810,7 +845,8 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
             </div>
             <span className="field-hint">
               Menghapus file audio.wav proyek yang transkripnya sudah selesai, logo watermark tak terpakai, serta folder
-              render sementara tanpa menghapus video sumber maupun hasil export MP4.
+              render sementara. Video sumber dan transkrip selalu aman; hasil export MP4 hanya dihapus jika kotak di atas
+              dicentang.
             </span>
           </section>
 

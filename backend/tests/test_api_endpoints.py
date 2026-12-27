@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config
-from app.models import Project
+from app import config, store
+from app.models import AbHookRender, ClipItem, MultiRatioRender, Project
 
 
 def test_health_and_settings_masking_and_secret_preservation(
@@ -334,3 +334,257 @@ def test_security_path_traversal_and_auth_token_middleware(
     )
     assert r_ok_auth.status_code == 200
     assert r_ok_auth.json()["whisper_model"] == "tiny"
+
+
+def _seed_clip_exports(
+    projects_dir: Path,
+    project: Project,
+    clip_id: str,
+) -> dict[str, Path]:
+    exports_dir = projects_dir / project.id / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+
+    main_file = exports_dir / f"clip_{clip_id}.mp4"
+    pack_file = exports_dir / f"clip_{clip_id}_pack.zip"
+    ab1_file = exports_dir / f"clip_{clip_id}_ab1.mp4"
+    ab2_file = exports_dir / f"clip_{clip_id}_ab2.mp4"
+    mr_9x16 = exports_dir / f"clip_{clip_id}_9x16.mp4"
+    mr_1x1 = exports_dir / f"clip_{clip_id}_1x1.mp4"
+    cover_file = exports_dir / f"cover_{clip_id}.jpg"
+
+    main_file.write_bytes(b"MAIN" * 512)
+    pack_file.write_bytes(b"PACK" * 256)
+    ab1_file.write_bytes(b"AB01" * 300)
+    ab2_file.write_bytes(b"AB02" * 300)
+    mr_9x16.write_bytes(b"MR96" * 400)
+    mr_1x1.write_bytes(b"MR11" * 400)
+    cover_file.write_bytes(b"JPG!" * 128)
+
+    def _attach(proj: Project) -> None:
+        clip = next(c for c in proj.clips if c.id == clip_id)
+        clip.render_status = "ready"
+        clip.render_progress = 100
+        clip.render_output = f"exports/{main_file.name}"
+        clip.render_error = None
+        clip.cover_filename = f"exports/{cover_file.name}"
+        clip.ab_renders = [
+            AbHookRender(variant_index=1, hook_text="Hook A", filename=f"exports/{ab1_file.name}"),
+            AbHookRender(variant_index=2, hook_text="Hook B", filename=f"exports/{ab2_file.name}"),
+        ]
+        clip.multi_ratio_renders = [
+            MultiRatioRender(aspect_ratio="9:16", filename=f"exports/{mr_9x16.name}", width=1080, height=1920),
+            MultiRatioRender(aspect_ratio="1:1", filename=f"exports/{mr_1x1.name}", width=1080, height=1080),
+        ]
+
+    store.mutate_project(project.id, _attach)
+    return {
+        "main": main_file,
+        "pack": pack_file,
+        "ab1": ab1_file,
+        "ab2": ab2_file,
+        "mr_9x16": mr_9x16,
+        "mr_1x1": mr_1x1,
+        "cover": cover_file,
+    }
+
+
+def test_delete_clip_render_scopes_and_guards(
+    client: TestClient,
+    isolated_env: dict[str, Path],
+    sample_project: Project,
+) -> None:
+    pid = sample_project.id
+    cid = sample_project.clips[0].id
+    files = _seed_clip_exports(isolated_env["projects_dir"], sample_project, cid)
+
+    # 1. Delete single A/B variant only -> main render & other A/B remain intact
+    r_ab = client.delete(
+        f"/api/projects/{pid}/clips/{cid}/render",
+        params={"scope": "ab", "filename": f"exports/{files['ab1'].name}"},
+    )
+    assert r_ab.status_code == 200
+    ab_data = r_ab.json()
+    assert ab_data["freed_bytes"] == len(b"AB01" * 300)
+    assert ab_data["removed_files"] == 1
+    assert not files["ab1"].exists()
+    assert files["ab2"].exists()
+    assert files["main"].exists()
+    assert ab_data["clip"]["render_output"] == f"exports/{files['main'].name}"
+    assert ab_data["clip"]["render_status"] == "ready"
+    assert len(ab_data["clip"]["ab_renders"]) == 1
+    assert ab_data["clip"]["ab_renders"][0]["filename"] == f"exports/{files['ab2'].name}"
+
+    # 2. Delete single multi-ratio render only (passing bare filename without exports/ prefix)
+    r_mr = client.delete(
+        f"/api/projects/{pid}/clips/{cid}/render",
+        params={"scope": "multi_ratio", "filename": files["mr_1x1"].name},
+    )
+    assert r_mr.status_code == 200
+    mr_data = r_mr.json()
+    assert mr_data["freed_bytes"] == len(b"MR11" * 400)
+    assert mr_data["removed_files"] == 1
+    assert not files["mr_1x1"].exists()
+    assert files["mr_9x16"].exists()
+    assert files["main"].exists()
+    assert len(mr_data["clip"]["multi_ratio_renders"]) == 1
+    assert mr_data["clip"]["multi_ratio_renders"][0]["aspect_ratio"] == "9:16"
+
+    # 3. Path traversal rejected with 400
+    r_trav = client.delete(
+        f"/api/projects/{pid}/clips/{cid}/render",
+        params={"scope": "ab", "filename": "../../source.mp4"},
+    )
+    assert r_trav.status_code == 400
+    assert (isolated_env["projects_dir"] / pid / "source.mp4").exists()
+
+    # 4. Rendering guard -> 409 Conflict
+    def _mark_rendering(p: Project) -> None:
+        p.clips[0].render_status = "rendering"
+
+    store.mutate_project(pid, _mark_rendering)
+    r_conflict = client.delete(f"/api/projects/{pid}/clips/{cid}/render", params={"scope": "all"})
+    assert r_conflict.status_code == 409
+
+    def _mark_ready(p: Project) -> None:
+        p.clips[0].render_status = "ready"
+
+    store.mutate_project(pid, _mark_ready)
+
+    # 5. Delete scope=all -> removes all remaining exports & resets clip state to idle
+    r_all = client.delete(f"/api/projects/{pid}/clips/{cid}/render", params={"scope": "all"})
+    assert r_all.status_code == 200
+    all_data = r_all.json()
+    assert all_data["freed_bytes"] > 0
+    assert all_data["removed_files"] == 5  # main, pack, ab2, mr_9x16, cover
+    for fpath in files.values():
+        assert not fpath.exists()
+    clip_after = all_data["clip"]
+    assert clip_after["render_status"] == "idle"
+    assert clip_after["render_progress"] == 0
+    assert clip_after["render_output"] is None
+    assert clip_after["render_error"] is None
+    assert clip_after["ab_renders"] == []
+    assert clip_after["multi_ratio_renders"] == []
+    assert clip_after["cover_filename"] is None
+    # Source media untouched
+    assert (isolated_env["projects_dir"] / pid / "source.mp4").exists()
+
+
+def test_batch_delete_renders_endpoint(
+    client: TestClient,
+    isolated_env: dict[str, Path],
+    sample_project: Project,
+) -> None:
+    pid = sample_project.id
+
+    # Add a second clip (which will be rendering -> must be skipped) and a third clip (ready -> deleted)
+    def _add_clips(p: Project) -> None:
+        p.clips.append(
+            ClipItem(id="clip0002", title="Klip Sedang Render", start_time=1.0, end_time=4.0)
+        )
+        p.clips.append(
+            ClipItem(id="clip0003", title="Klip Siap Hapus", start_time=4.0, end_time=8.0)
+        )
+
+    store.mutate_project(pid, _add_clips)
+    files1 = _seed_clip_exports(isolated_env["projects_dir"], sample_project, "clip0001")
+    files2 = _seed_clip_exports(isolated_env["projects_dir"], sample_project, "clip0002")
+    files3 = _seed_clip_exports(isolated_env["projects_dir"], sample_project, "clip0003")
+
+    def _set_clip2_rendering(p: Project) -> None:
+        c2 = next(c for c in p.clips if c.id == "clip0002")
+        c2.render_status = "rendering"
+
+    store.mutate_project(pid, _set_clip2_rendering)
+
+    # Empty clip_ids applies to all non-rendering clips (clip0001 & clip0003, skips clip0002)
+    r_batch = client.post(f"/api/projects/{pid}/batch/delete-renders", json={"clip_ids": []})
+    assert r_batch.status_code == 200
+    body = r_batch.json()
+    assert body["freed_bytes"] > 0
+    assert body["removed_files"] == 14  # 7 files each for clip0001 and clip0003
+
+    for f in files1.values():
+        assert not f.exists()
+    for f in files3.values():
+        assert not f.exists()
+    # clip0002 was rendering -> its files and state must remain untouched
+    for f in files2.values():
+        assert f.exists()
+
+    clips_by_id = {c["id"]: c for c in body["project"]["clips"]}
+    assert clips_by_id["clip0001"]["render_status"] == "idle"
+    assert clips_by_id["clip0001"]["render_output"] is None
+    assert clips_by_id["clip0003"]["render_status"] == "idle"
+    assert clips_by_id["clip0003"]["render_output"] is None
+    assert clips_by_id["clip0002"]["render_status"] == "rendering"
+    assert clips_by_id["clip0002"]["render_output"] == f"exports/{files2['main'].name}"
+
+
+def test_storage_cleanup_delete_exports_flag_and_stats(
+    client: TestClient,
+    isolated_env: dict[str, Path],
+    sample_project: Project,
+) -> None:
+    pid = sample_project.id
+    cid = sample_project.clips[0].id
+    files = _seed_clip_exports(isolated_env["projects_dir"], sample_project, cid)
+    expected_export_bytes = sum(f.stat().st_size for f in files.values())
+
+    # Stats must expose top-level exports_bytes matching seeded export files
+    r_stats = client.get("/api/storage/stats")
+    assert r_stats.status_code == 200
+    stats = r_stats.json()
+    assert stats["exports_bytes"] == expected_export_bytes
+
+    # Default / delete_exports=False must keep all rendered exports safe
+    r_safe = client.post(
+        "/api/storage/cleanup",
+        json={
+            "delete_audio_wavs": False,
+            "delete_unused_watermarks": False,
+            "delete_temp_renders": False,
+            "delete_exports": False,
+        },
+    )
+    assert r_safe.status_code == 200
+    assert r_safe.json()["freed_bytes"] == 0
+    assert r_safe.json()["removed_files"] == 0
+    for f in files.values():
+        assert f.exists()
+
+    # delete_exports=True removes exports, resets clip render states, preserves source.mp4 & transcript.json
+    r_clean = client.post(
+        "/api/storage/cleanup",
+        json={
+            "delete_audio_wavs": False,
+            "delete_unused_watermarks": False,
+            "delete_temp_renders": False,
+            "delete_exports": True,
+        },
+    )
+    assert r_clean.status_code == 200
+    clean_data = r_clean.json()
+    assert clean_data["freed_bytes"] == expected_export_bytes
+    assert clean_data["removed_files"] == len(files)
+
+    for f in files.values():
+        assert not f.exists()
+    pdir = isolated_env["projects_dir"] / pid
+    assert (pdir / "source.mp4").exists()
+    assert (pdir / "transcript.json").exists()
+
+    reloaded = store.get_project(pid)
+    assert reloaded is not None
+    clip = reloaded.clips[0]
+    assert clip.render_status == "idle"
+    assert clip.render_progress == 0
+    assert clip.render_output is None
+    assert clip.render_error is None
+    assert clip.ab_renders == []
+    assert clip.multi_ratio_renders == []
+    assert clip.cover_filename is None
+
+    r_stats_after = client.get("/api/storage/stats")
+    assert r_stats_after.status_code == 200
+    assert r_stats_after.json()["exports_bytes"] == 0

@@ -443,12 +443,25 @@ export interface StorageStats {
   bgm_bytes: number;
   audio_wav_bytes: number;
   temp_render_bytes: number;
+  exports_bytes?: number;
   projects: StorageProjectStat[];
 }
 
 export interface StorageCleanupResult {
   freed_bytes: number;
   removed_files: number;
+}
+
+export interface DeleteRenderResult {
+  freed_bytes: number;
+  removed_files: number;
+  clip: ClipItem;
+}
+
+export interface BatchDeleteRendersResult {
+  freed_bytes: number;
+  removed_files: number;
+  project: Project;
 }
 
 export interface BgmItem {

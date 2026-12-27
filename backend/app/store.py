@@ -662,6 +662,7 @@ def get_storage_stats() -> dict[str, Any]:
 
     project_entries: list[dict[str, Any]] = []
     total_audio_wav_bytes = 0
+    total_exports_bytes = 0
     seen_pids: set[str] = set()
 
     for row in rows:
@@ -686,6 +687,7 @@ def get_storage_stats() -> dict[str, Any]:
 
         exports_bytes = _dir_size_bytes(pdir / "exports")
         total_audio_wav_bytes += wav_bytes
+        total_exports_bytes += exports_bytes
         project_entries.append(
             {
                 "id": pid,
@@ -717,6 +719,7 @@ def get_storage_stats() -> dict[str, Any]:
         "watermarks_bytes": watermarks_bytes,
         "bgm_bytes": bgm_bytes,
         "audio_wav_bytes": total_audio_wav_bytes,
+        "exports_bytes": total_exports_bytes,
         "temp_render_bytes": temp_render_bytes,
         "projects": project_entries,
     }
@@ -726,6 +729,7 @@ def cleanup_storage(
     delete_audio_wavs: bool = True,
     delete_unused_watermarks: bool = True,
     delete_temp_renders: bool = True,
+    delete_exports: bool = False,
 ) -> dict[str, int]:
     """Safely reclaim disk space from finished audio WAVs, orphan watermarks, and temp renders."""
     freed_bytes = 0
@@ -796,6 +800,61 @@ def cleanup_storage(
                             (utc_now_iso(), pid),
                         )
                         conn.commit()
+
+            if delete_exports:
+                exports_dir = project_dir(pid) / "exports"
+                deleted_any_export = False
+                if exports_dir.exists() and exports_dir.is_dir():
+                    exports_root = exports_dir.resolve()
+                    for item in list(exports_dir.iterdir()):
+                        try:
+                            resolved_item = item.resolve()
+                            if not resolved_item.is_relative_to(exports_root) or resolved_item == exports_root:
+                                continue
+                            if item.is_symlink():
+                                item.unlink(missing_ok=True)
+                                removed_files += 1
+                                deleted_any_export = True
+                            elif item.is_file():
+                                sz = item.stat().st_size
+                                item.unlink()
+                                freed_bytes += sz
+                                removed_files += 1
+                                deleted_any_export = True
+                            elif item.is_dir():
+                                sz, cnt = _dir_size_and_count(item)
+                                shutil.rmtree(item, ignore_errors=True)
+                                freed_bytes += sz
+                                removed_files += cnt
+                                deleted_any_export = True
+                        except OSError:
+                            continue
+
+                has_render_state = any(
+                    isinstance(c, dict)
+                    and (
+                        c.get("render_status") not in (None, "idle")
+                        or c.get("render_progress") not in (None, 0)
+                        or c.get("render_output") is not None
+                        or c.get("render_error") is not None
+                        or bool(c.get("ab_renders"))
+                        or bool(c.get("multi_ratio_renders"))
+                        or c.get("cover_filename") is not None
+                    )
+                    for c in (meta.get("clips") or [])
+                )
+                if deleted_any_export or has_render_state:
+                    def _reset_project_renders(proj: Project) -> None:
+                        for clip in proj.clips:
+                            clip.render_status = "idle"
+                            clip.render_progress = 0
+                            clip.render_output = None
+                            clip.render_error = None
+                            clip.ab_renders = []
+                            clip.multi_ratio_renders = []
+                            clip.cover_filename = None
+
+                    mutate_project(pid, _reset_project_renders)
 
         if delete_unused_watermarks and WATERMARKS_DIR.exists():
             for wm_file in WATERMARKS_DIR.iterdir():

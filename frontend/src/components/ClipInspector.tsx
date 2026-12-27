@@ -136,6 +136,7 @@ export function ClipInspector({
   const [coverCacheBust, setCoverCacheBust] = useState(0);
   const [creatingPack, setCreatingPack] = useState(false);
   const [exportPackUrl, setExportPackUrl] = useState<string | null>(null);
+  const [deletingRenderKey, setDeletingRenderKey] = useState<string | null>(null);
 
   // Brand Kit state
   const [brandKits, setBrandKits] = useState<BrandKit[]>([]);
@@ -1128,6 +1129,46 @@ export function ClipInspector({
     }
   };
 
+  const handleDeleteClipRender = async (
+    scope: "main" | "ab" | "multi_ratio" | "all",
+    filename?: string,
+    confirmMessage?: string,
+  ) => {
+    const promptText =
+      confirmMessage ||
+      (scope === "all"
+        ? `Hapus semua hasil render untuk klip "${clip.title}"? Video sumber dan pengaturan klip tetap aman.`
+        : `Hapus file hasil render "${filename || ""}"?`);
+    if (!window.confirm(promptText)) return;
+    const key = filename ? `${scope}:${filename}` : scope;
+    setDeletingRenderKey(key);
+    try {
+      const res = await api.deleteClipRender(project.id, clip.id, scope, filename);
+      onClipMutated(res.clip);
+      onRefreshProject();
+      if (scope === "all") {
+        setExportPackUrl(null);
+      }
+      const freedText = formatBytes(res.freed_bytes);
+      onToast(
+        res.removed_files > 0
+          ? `Berhasil menghapus ${res.removed_files} file render (${freedText} dibebaskan).`
+          : "Tidak ada file hasil render yang tersisa untuk dihapus.",
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "Gagal menghapus hasil render.", true);
+    } finally {
+      setDeletingRenderKey(null);
+    }
+  };
+
+  const hasRenderArtifacts = Boolean(
+    clip.render_output ||
+      (clip.ab_renders && clip.ab_renders.length > 0) ||
+      (clip.multi_ratio_renders && clip.multi_ratio_renders.length > 0) ||
+      clip.cover_filename,
+  );
+
   const downloadUrl = mediaUrl(project.id, clip.render_output);
   const dubAudioUrl = clip.dub_audio_filename
     ? `${mediaUrl(project.id, clip.dub_audio_filename)}${dubAudioCacheBust ? `?v=${dubAudioCacheBust}` : ""}`
@@ -1475,6 +1516,21 @@ export function ClipInspector({
                             >
                               Unduh MP4
                             </a>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-xs"
+                              disabled={deletingRenderKey !== null || saving}
+                              aria-label={`Hapus varian A/B Hook ${item.variant_index}`}
+                              onClick={() =>
+                                void handleDeleteClipRender(
+                                  "ab",
+                                  item.filename,
+                                  `Hapus file render A/B Hook Varian ${item.variant_index}?`,
+                                )
+                              }
+                            >
+                              {deletingRenderKey === `ab:${item.filename}` ? "..." : "Hapus"}
+                            </button>
                           </div>
                         </div>
                         <div className="ab-render-hook-text">{item.hook_text}</div>
@@ -3103,6 +3159,17 @@ export function ClipInspector({
                 </div>
               )}
 
+              {hasRenderArtifacts && (
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  onClick={() => void handleDeleteClipRender("all")}
+                  disabled={clip.render_status === "rendering" || deletingRenderKey !== null || saving}
+                >
+                  {deletingRenderKey === "all" ? "Menghapus Hasil Render..." : "Hapus Hasil Render"}
+                </button>
+              )}
+
               <div className="broll-card">
                 <div className="panel-header-row">
                   <strong style={{ fontSize: 13 }}>Export Multi-Rasio Sekaligus</strong>
@@ -3164,13 +3231,30 @@ export function ClipInspector({
                               {item.width}x{item.height}
                             </span>
                           </div>
-                          <a
-                            href={ratioUrl}
-                            download={`${safeSlug}_${ratioSlug}.mp4`}
-                            className="btn btn-xs"
-                          >
-                            Unduh MP4
-                          </a>
+                          <div className="ab-render-actions">
+                            <a
+                              href={ratioUrl}
+                              download={`${safeSlug}_${ratioSlug}.mp4`}
+                              className="btn btn-xs"
+                            >
+                              Unduh MP4
+                            </a>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-xs"
+                              disabled={deletingRenderKey !== null || saving}
+                              aria-label={`Hapus render rasio ${item.aspect_ratio}`}
+                              onClick={() =>
+                                void handleDeleteClipRender(
+                                  "multi_ratio",
+                                  item.filename,
+                                  `Hapus file render rasio ${item.aspect_ratio}?`,
+                                )
+                              }
+                            >
+                              {deletingRenderKey === `multi_ratio:${item.filename}` ? "..." : "Hapus"}
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
