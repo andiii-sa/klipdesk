@@ -20,6 +20,15 @@ export interface CalendarModalProps {
   onToast?: (msg: string, isError?: boolean) => void;
 }
 
+export type CalendarListTab = "pending" | "published";
+export type PendingStatusFilter = "all" | "scheduled" | "draft" | "failed";
+
+export const ALL_PUBLISH_PLATFORMS: PublishPlatform[] = [
+  "tiktok",
+  "instagram_reels",
+  "youtube_shorts",
+];
+
 const COMPACT_OAUTH_PLATFORMS: Array<{ provider: OAuthProvider; label: string }> = [
   { provider: "youtube", label: "YouTube" },
   { provider: "tiktok", label: "TikTok" },
@@ -36,7 +45,7 @@ const STATUS_LABELS: Record<ScheduledPost["status"], string> = {
   draft: "Draft",
   scheduled: "Terjadwal",
   published: "Terpublikasi",
-  failed: "Gagal",
+  failed: "Gagal / Error",
 };
 
 const ALL_TIKTOK_PRIVACY_LEVELS: TikTokPrivacyLevel[] = [
@@ -105,7 +114,7 @@ function statusBadgeStyle(status: ScheduledPost["status"]): React.CSSProperties 
     case "failed":
       return {
         background: "var(--status-error-wash)",
-        border: "1px solid rgba(232, 92, 92, 0.55)",
+        border: "1px solid rgba(232, 92, 92, 0.65)",
         color: "#ffb3b3",
       };
     default:
@@ -117,12 +126,51 @@ function statusBadgeStyle(status: ScheduledPost["status"]): React.CSSProperties 
   }
 }
 
-function pickCaptionForPlatform(clip: ClipItem, platform: PublishPlatform): string {
+export function pickCaptionForPlatform(clip: ClipItem, platform: PublishPlatform): string {
   const mapKey =
     platform === "tiktok" ? "tiktok" : platform === "instagram_reels" ? "reels" : "shorts";
   const platCopy = clip.platform_copy?.[mapKey]?.trim();
   if (platCopy) return platCopy;
   return clip.social_caption?.trim() || clip.hook_text?.trim() || clip.title;
+}
+
+export function resolveCaptionForBatch(
+  clip: ClipItem | undefined,
+  platform: PublishPlatform,
+  manualCaption: string,
+  captionDirty: boolean,
+): string {
+  if (captionDirty || !clip) {
+    return manualCaption.trim();
+  }
+  return pickCaptionForPlatform(clip, platform);
+}
+
+export function getPostSortKey(post: ScheduledPost): string {
+  return post.updated_at || post.created_at || post.scheduled_at || "";
+}
+
+export function sortPostsNewestFirst(list: ScheduledPost[]): ScheduledPost[] {
+  return [...list].sort((a, b) => getPostSortKey(b).localeCompare(getPostSortKey(a)));
+}
+
+export function splitPostsByTab(list: ScheduledPost[]): {
+  pending: ScheduledPost[];
+  published: ScheduledPost[];
+} {
+  const pending: ScheduledPost[] = [];
+  const published: ScheduledPost[] = [];
+  for (const post of list) {
+    if (post.status === "published") {
+      published.push(post);
+    } else {
+      pending.push(post);
+    }
+  }
+  return {
+    pending: sortPostsNewestFirst(pending),
+    published: sortPostsNewestFirst(published),
+  };
 }
 
 function parseHashtags(raw: string): string[] {
@@ -157,10 +205,15 @@ export function CalendarModal({
 
   const clips = project?.clips ?? [];
   const [selectedClipId, setSelectedClipId] = useState<string>("");
-  const [platform, setPlatform] = useState<PublishPlatform>("tiktok");
+  const [selectedPlatforms, setSelectedPlatforms] = useState<PublishPlatform[]>([
+    "tiktok",
+    "instagram_reels",
+    "youtube_shorts",
+  ]);
   const [scheduledAt, setScheduledAt] = useState<string>(defaultScheduleDateTimeLocal);
   const [title, setTitle] = useState<string>("");
   const [caption, setCaption] = useState<string>("");
+  const [captionDirty, setCaptionDirty] = useState<boolean>(false);
   const [hashtagsText, setHashtagsText] = useState<string>("");
 
   // TikTok Direct Post compliance settings (unchecked by default per TikTok guidelines)
@@ -175,24 +228,34 @@ export function CalendarModal({
   const [posts, setPosts] = useState<ScheduledPost[]>([]);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [formProgress, setFormProgress] = useState<string | null>(null);
   const [publishingId, setPublishingId] = useState<string | null>(null);
+  const [batchPublishing, setBatchPublishing] = useState<boolean>(false);
+  const [batchProgress, setBatchProgress] = useState<string | null>(null);
   const [checkingStatusId, setCheckingStatusId] = useState<string | null>(null);
   const [consentPromptPostId, setConsentPromptPostId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
 
+  const [activeTab, setActiveTab] = useState<CalendarListTab>("pending");
   const [filterPlatform, setFilterPlatform] = useState<PublishPlatform | "all">("all");
-  const [filterStatus, setFilterStatus] = useState<ScheduledPost["status"] | "all">("all");
+  const [pendingStatusFilter, setPendingStatusFilter] = useState<PendingStatusFilter>("all");
+  const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [oauthStatuses, setOauthStatuses] = useState<OAuthConnectionStatus[]>([]);
   const [connectingProvider, setConnectingProvider] = useState<OAuthProvider | null>(null);
 
+  const includesTikTok = selectedPlatforms.includes("tiktok");
+  const allPlatformsSelected = selectedPlatforms.length === ALL_PUBLISH_PLATFORMS.length;
+  const isBusyGlobal = creating || batchPublishing;
+
   const applyClipDefaults = useCallback(
-    (clipId: string, plat: PublishPlatform) => {
+    (clipId: string, previewPlatform: PublishPlatform = "tiktok") => {
       const clip = clips.find((c) => c.id === clipId);
       if (!clip) return;
       setTitle(clip.title || clip.hook_text || "");
-      setCaption(pickCaptionForPlatform(clip, plat));
+      setCaption(pickCaptionForPlatform(clip, previewPlatform));
+      setCaptionDirty(false);
       setHashtagsText((clip.hashtags ?? []).join(" "));
     },
     [clips],
@@ -204,6 +267,10 @@ export function CalendarModal({
     if (open && !dlg.open) {
       setFeedback(null);
       setConsentPromptPostId(null);
+      setFormProgress(null);
+      setBatchProgress(null);
+      setSelectedPendingIds([]);
+      setSelectedPlatforms([...ALL_PUBLISH_PLATFORMS]);
       setScheduledAt(defaultScheduleDateTimeLocal());
       setTiktokPrivacyLevel("SELF_ONLY");
       setTiktokAllowComment(false);
@@ -214,13 +281,13 @@ export function CalendarModal({
         (defaultClipId && clips.some((c) => c.id === defaultClipId) ? defaultClipId : clips[0]?.id) || "";
       setSelectedClipId(initialId);
       if (initialId) {
-        applyClipDefaults(initialId, platform);
+        applyClipDefaults(initialId, "tiktok");
       }
       dlg.showModal();
     } else if (!open && dlg.open) {
       dlg.close();
     }
-  }, [open, defaultClipId, clips, platform, applyClipDefaults]);
+  }, [open, defaultClipId, clips, applyClipDefaults]);
 
   // Light-dismiss fallback where <dialog closedby="any"> is unsupported
   useEffect(() => {
@@ -375,73 +442,182 @@ export function CalendarModal({
 
   const handleClipChange = (nextClipId: string) => {
     setSelectedClipId(nextClipId);
-    applyClipDefaults(nextClipId, platform);
+    const previewPlatform = selectedPlatforms[0] || "tiktok";
+    applyClipDefaults(nextClipId, previewPlatform);
   };
 
-  const handlePlatformChange = (nextPlatform: PublishPlatform) => {
-    setPlatform(nextPlatform);
-    if (selectedClipId) {
-      const clip = clips.find((c) => c.id === selectedClipId);
-      if (clip) {
-        setCaption(pickCaptionForPlatform(clip, nextPlatform));
+  const handleTogglePlatform = (target: PublishPlatform) => {
+    setSelectedPlatforms((prev) => {
+      const next = prev.includes(target)
+        ? prev.filter((p) => p !== target)
+        : ALL_PUBLISH_PLATFORMS.filter((p) => p === target || prev.includes(p));
+      if (!captionDirty && selectedClipId && next.length > 0) {
+        const clip = clips.find((c) => c.id === selectedClipId);
+        if (clip) {
+          setCaption(pickCaptionForPlatform(clip, next[0]));
+        }
       }
-    }
+      return next;
+    });
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleToggleAllPlatforms = () => {
+    setSelectedPlatforms((prev) => {
+      const next: PublishPlatform[] =
+        prev.length === ALL_PUBLISH_PLATFORMS.length
+          ? [ALL_PUBLISH_PLATFORMS[0]]
+          : [...ALL_PUBLISH_PLATFORMS];
+      if (!captionDirty && selectedClipId) {
+        const clip = clips.find((c) => c.id === selectedClipId);
+        if (clip) {
+          setCaption(pickCaptionForPlatform(clip, next[0]));
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleSubmitMultiPlatform = async (publishImmediately: boolean) => {
     if (!project || !selectedClipId) {
       setFeedback({ kind: "error", text: "Pilih proyek dan klip terlebih dahulu untuk dijadwalkan." });
+      return;
+    }
+    if (selectedPlatforms.length === 0) {
+      const msg = "Pilih minimal 1 platform tujuan terlebih dahulu sebelum menyimpan jadwal.";
+      setFeedback({ kind: "error", text: msg });
+      onToast?.(msg, true);
       return;
     }
     if (!scheduledAt.trim()) {
       setFeedback({ kind: "error", text: "Tentukan tanggal dan jam publikasi." });
       return;
     }
-    if (platform === "tiktok" && !tiktokMusicConsent) {
+    if (includesTikTok && !tiktokMusicConsent) {
       const msg =
-        "Centang TikTok Music Usage Confirmation terlebih dahulu sebelum menyimpan jadwal TikTok.";
+        "Centang TikTok Music Usage Confirmation terlebih dahulu sebelum menyimpan atau mempublish jadwal TikTok.";
       setFeedback({ kind: "error", text: msg });
       onToast?.(msg, true);
       return;
     }
 
+    const selectedClip = clips.find((c) => c.id === selectedClipId);
+    const isoDate = new Date(scheduledAt);
+    const scheduledIso = Number.isNaN(isoDate.getTime()) ? scheduledAt : isoDate.toISOString();
+    const parsedTags = parseHashtags(hashtagsText);
+    const targetPlatforms = [...selectedPlatforms];
+    const total = targetPlatforms.length;
+
     setCreating(true);
     setFeedback(null);
+    setFormProgress(null);
+
+    let savedCount = 0;
+    let publishedCount = 0;
+    let failedCount = 0;
+    const failedNotes: string[] = [];
+    const succeededLabels: string[] = [];
+
     try {
-      const isoDate = new Date(scheduledAt);
-      const scheduledIso = Number.isNaN(isoDate.getTime()) ? scheduledAt : isoDate.toISOString();
-      const created = await api.createScheduledPost({
-        project_id: project.id,
-        clip_id: selectedClipId,
-        platform,
-        scheduled_at: scheduledIso,
-        title: title.trim(),
-        caption: caption.trim(),
-        hashtags: parseHashtags(hashtagsText),
-        ...(platform === "tiktok"
-          ? {
-              tiktok_privacy_level: tiktokPrivacyLevel,
-              tiktok_allow_comment: tiktokCreatorInfo?.comment_disabled
-                ? false
-                : tiktokAllowComment,
-              tiktok_allow_duet: tiktokCreatorInfo?.duet_disabled ? false : tiktokAllowDuet,
-              tiktok_allow_stitch: tiktokCreatorInfo?.stitch_disabled ? false : tiktokAllowStitch,
-              tiktok_music_consent: tiktokMusicConsent,
-            }
-          : {}),
-      });
-      setPosts((prev) => [...prev, created]);
-      const msg = `Jadwal ${PLATFORM_LABELS[platform]} berhasil disimpan.`;
-      setFeedback({ kind: "ok", text: msg });
-      onToast?.(msg);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Gagal menyimpan jadwal publikasi.";
-      setFeedback({ kind: "error", text: msg });
-      onToast?.(msg, true);
+      for (let i = 0; i < total; i += 1) {
+        const plat = targetPlatforms[i];
+        const platLabel = PLATFORM_LABELS[plat];
+        setFormProgress(
+          publishImmediately
+            ? `Mempublish ${i + 1}/${total}: ${platLabel}...`
+            : `Menyimpan ${i + 1}/${total}: ${platLabel}...`,
+        );
+
+        const resolvedCaption = resolveCaptionForBatch(selectedClip, plat, caption, captionDirty);
+        let created: ScheduledPost;
+        try {
+          created = await api.createScheduledPost({
+            project_id: project.id,
+            clip_id: selectedClipId,
+            platform: plat,
+            scheduled_at: scheduledIso,
+            title: title.trim(),
+            caption: resolvedCaption,
+            hashtags: parsedTags,
+            ...(plat === "tiktok"
+              ? {
+                  tiktok_privacy_level: tiktokPrivacyLevel,
+                  tiktok_allow_comment: tiktokCreatorInfo?.comment_disabled
+                    ? false
+                    : tiktokAllowComment,
+                  tiktok_allow_duet: tiktokCreatorInfo?.duet_disabled ? false : tiktokAllowDuet,
+                  tiktok_allow_stitch: tiktokCreatorInfo?.stitch_disabled
+                    ? false
+                    : tiktokAllowStitch,
+                  tiktok_music_consent: tiktokMusicConsent,
+                }
+              : {}),
+          });
+          savedCount += 1;
+          setPosts((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+        } catch (err) {
+          failedCount += 1;
+          const reason = err instanceof Error ? err.message : "Gagal menyimpan jadwal";
+          failedNotes.push(`${platLabel}: ${reason}`);
+          continue;
+        }
+
+        if (!publishImmediately) {
+          succeededLabels.push(platLabel);
+          continue;
+        }
+
+        try {
+          const published = await api.publishScheduledPostNow(created.id);
+          setPosts((prev) => prev.map((p) => (p.id === published.id ? published : p)));
+          if (published.status === "published") {
+            publishedCount += 1;
+            succeededLabels.push(platLabel);
+          } else {
+            failedCount += 1;
+            failedNotes.push(
+              `${platLabel}: ${published.error || "Publikasi gagal, cek koneksi OAuth/Webhook"}`,
+            );
+          }
+        } catch (err) {
+          failedCount += 1;
+          const reason = err instanceof Error ? err.message : "Gagal mempublish";
+          failedNotes.push(`${platLabel}: ${reason}`);
+        }
+      }
+
+      if (!publishImmediately) {
+        setActiveTab("pending");
+        if (failedCount === 0) {
+          const msg = `${savedCount} jadwal publikasi berhasil disimpan (${succeededLabels.join(", ")}).`;
+          setFeedback({ kind: "ok", text: msg });
+          onToast?.(msg);
+        } else {
+          const msg = `${savedCount} jadwal tersimpan, ${failedCount} gagal (${failedNotes.join("; ")}).`;
+          setFeedback({ kind: "error", text: msg });
+          onToast?.(msg, true);
+        }
+      } else {
+        if (failedCount === 0) {
+          setActiveTab("published");
+          const msg = `${publishedCount} berhasil dipublikasikan (${succeededLabels.join(", ")}).`;
+          setFeedback({ kind: "ok", text: msg });
+          onToast?.(msg);
+        } else {
+          setActiveTab("pending");
+          const msg = `${publishedCount} berhasil dipublikasikan, ${failedCount} gagal (cek detail di tab Belum Terpublikasi & Error).`;
+          setFeedback({ kind: "error", text: msg });
+          onToast?.(msg, true);
+        }
+      }
     } finally {
       setCreating(false);
+      setFormProgress(null);
     }
+  };
+
+  const handleCreate = (e: React.FormEvent) => {
+    e.preventDefault();
+    void handleSubmitMultiPlatform(false);
   };
 
   const handlePublishNow = async (post: ScheduledPost, confirmedMusicConsent = false) => {
@@ -467,6 +643,7 @@ export function CalendarModal({
       const updated = await api.publishScheduledPostNow(post.id);
       setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
       if (updated.status === "published") {
+        setSelectedPendingIds((prev) => prev.filter((id) => id !== updated.id));
         const statusSuffix = updated.tiktok_publish_status
           ? ` (Status TikTok: ${updated.tiktok_publish_status})`
           : "";
@@ -487,6 +664,70 @@ export function CalendarModal({
       setFeedback({ kind: "error", text: msg });
       onToast?.(msg, true);
     } finally {
+      setPublishingId(null);
+    }
+  };
+
+  const handleBatchPublish = async (targets: ScheduledPost[]) => {
+    if (targets.length === 0 || isBusyGlobal) return;
+
+    setBatchPublishing(true);
+    setFeedback(null);
+    setConsentPromptPostId(null);
+
+    let successCount = 0;
+    let failedCount = 0;
+    let skippedConsentCount = 0;
+    const total = targets.length;
+
+    try {
+      for (let i = 0; i < total; i += 1) {
+        const post = targets[i];
+        const platLabel = PLATFORM_LABELS[post.platform];
+        setBatchProgress(`Mempublish ${i + 1}/${total}: ${platLabel} (${post.title || "Tanpa Judul"})...`);
+
+        if (post.platform === "tiktok" && !post.tiktok_music_consent) {
+          skippedConsentCount += 1;
+          continue;
+        }
+
+        setPublishingId(post.id);
+        try {
+          const updated = await api.publishScheduledPostNow(post.id);
+          setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+          if (updated.status === "published") {
+            successCount += 1;
+            setSelectedPendingIds((prev) => prev.filter((id) => id !== updated.id));
+          } else {
+            failedCount += 1;
+          }
+        } catch {
+          failedCount += 1;
+        } finally {
+          setPublishingId(null);
+        }
+      }
+
+      const parts: string[] = [];
+      parts.push(`${successCount} berhasil dipublikasikan`);
+      if (failedCount > 0) {
+        parts.push(`${failedCount} gagal (cek detail error di bawah)`);
+      }
+      if (skippedConsentCount > 0) {
+        parts.push(
+          `${skippedConsentCount} jadwal TikTok dilewati karena perlu TikTok Music Usage Confirmation`,
+        );
+      }
+      const summary = `${parts.join(", ")}.`;
+      const hasIssues = failedCount > 0 || skippedConsentCount > 0;
+      setFeedback({ kind: hasIssues ? "error" : "ok", text: summary });
+      onToast?.(summary, hasIssues);
+      if (!hasIssues && successCount > 0) {
+        setActiveTab("published");
+      }
+    } finally {
+      setBatchPublishing(false);
+      setBatchProgress(null);
       setPublishingId(null);
     }
   };
@@ -522,6 +763,9 @@ export function CalendarModal({
     try {
       const updated = await api.updateScheduledPost(postId, { status: nextStatus });
       setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      if (updated.status === "published") {
+        setSelectedPendingIds((prev) => prev.filter((id) => id !== updated.id));
+      }
       onToast?.(`Status diubah menjadi ${STATUS_LABELS[nextStatus]}.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Gagal memperbarui status jadwal.";
@@ -537,6 +781,7 @@ export function CalendarModal({
     try {
       await api.deleteScheduledPost(postId);
       setPosts((prev) => prev.filter((p) => p.id !== postId));
+      setSelectedPendingIds((prev) => prev.filter((id) => id !== postId));
       onToast?.("Jadwal dihapus dari kalender.");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Gagal menghapus jadwal.";
@@ -547,19 +792,62 @@ export function CalendarModal({
     }
   };
 
-  const filteredPosts = useMemo(() => {
-    return posts
+  const { pending: pendingAllPosts, published: publishedAllPosts } = useMemo(
+    () => splitPostsByTab(posts),
+    [posts],
+  );
+
+  const visiblePendingPosts = useMemo(() => {
+    return pendingAllPosts
       .filter((p) => (filterPlatform === "all" ? true : p.platform === filterPlatform))
-      .filter((p) => (filterStatus === "all" ? true : p.status === filterStatus))
-      .sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
-  }, [posts, filterPlatform, filterStatus]);
+      .filter((p) => (pendingStatusFilter === "all" ? true : p.status === pendingStatusFilter));
+  }, [pendingAllPosts, filterPlatform, pendingStatusFilter]);
+
+  const visiblePublishedPosts = useMemo(() => {
+    return publishedAllPosts.filter((p) =>
+      filterPlatform === "all" ? true : p.platform === filterPlatform,
+    );
+  }, [publishedAllPosts, filterPlatform]);
+
+  const visiblePosts = activeTab === "pending" ? visiblePendingPosts : visiblePublishedPosts;
+
+  const selectedVisiblePendingPosts = useMemo(() => {
+    const idSet = new Set(selectedPendingIds);
+    return visiblePendingPosts.filter((p) => idSet.has(p.id));
+  }, [visiblePendingPosts, selectedPendingIds]);
+
+  const allVisiblePendingSelected =
+    visiblePendingPosts.length > 0 &&
+    selectedVisiblePendingPosts.length === visiblePendingPosts.length;
+
+  const handleTogglePendingSelect = (postId: string) => {
+    setSelectedPendingIds((prev) =>
+      prev.includes(postId) ? prev.filter((id) => id !== postId) : [...prev, postId],
+    );
+  };
+
+  const handleToggleSelectAllVisiblePending = () => {
+    if (allVisiblePendingSelected) {
+      const visibleSet = new Set(visiblePendingPosts.map((p) => p.id));
+      setSelectedPendingIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      const nextSet = new Set(selectedPendingIds);
+      for (const p of visiblePendingPosts) {
+        nextSet.add(p.id);
+      }
+      setSelectedPendingIds(Array.from(nextSet));
+    }
+  };
+
+  const platformCount = selectedPlatforms.length;
+  const submitBlockedByTikTok = includesTikTok && !tiktokMusicConsent;
 
   return (
     <dialog
       ref={dialogRef}
       className="app-dialog calendar-modal"
       aria-labelledby="calendar-dialog-title"
-      style={{ width: "min(880px, calc(100vw - 24px))" }}
+      style={{ width: "min(900px, calc(100vw - 24px))" }}
       {...({ closedby: "any" } as Record<string, string>)}
       onClose={() => {
         if (dialogRef.current) dialogRef.current.returnValue = "";
@@ -570,7 +858,8 @@ export function CalendarModal({
         <div>
           <h2 id="calendar-dialog-title">Kalender Konten & Direct Publish</h2>
           <span className="field-hint" style={{ display: "block", marginTop: 2 }}>
-            Jadwalkan klip ke TikTok, Instagram Reels, YouTube Shorts, atau ekspor massal ke Buffer/Metricool.
+            Jadwalkan dan publish klip serentak ke TikTok, Instagram Reels, YouTube Shorts, atau ekspor CSV ke
+            Buffer/Metricool.
           </span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
@@ -659,13 +948,7 @@ export function CalendarModal({
             </span>
           ) : (
             <form onSubmit={handleCreate} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
-                  gap: 10,
-                }}
-              >
+              <div className="two-col">
                 <div className="field-group">
                   <label className="field-label" htmlFor="cal-clip-select">
                     Pilih Klip ({project.title})
@@ -674,6 +957,7 @@ export function CalendarModal({
                     id="cal-clip-select"
                     className="select-input"
                     value={selectedClipId}
+                    disabled={isBusyGlobal}
                     onChange={(e) => handleClipChange(e.target.value)}
                   >
                     {clips.map((c) => (
@@ -681,22 +965,6 @@ export function CalendarModal({
                         {c.title} {c.render_output ? "(Siap Publish)" : "(Belum Render)"}
                       </option>
                     ))}
-                  </select>
-                </div>
-
-                <div className="field-group">
-                  <label className="field-label" htmlFor="cal-platform-select">
-                    Platform Tujuan
-                  </label>
-                  <select
-                    id="cal-platform-select"
-                    className="select-input"
-                    value={platform}
-                    onChange={(e) => handlePlatformChange(e.target.value as PublishPlatform)}
-                  >
-                    <option value="tiktok">TikTok</option>
-                    <option value="instagram_reels">Instagram Reels</option>
-                    <option value="youtube_shorts">YouTube Shorts</option>
                   </select>
                 </div>
 
@@ -709,10 +977,60 @@ export function CalendarModal({
                     type="datetime-local"
                     className="text-input mono"
                     value={scheduledAt}
+                    disabled={isBusyGlobal}
                     onChange={(e) => setScheduledAt(e.target.value)}
                     required
                   />
                 </div>
+              </div>
+
+              <div className="field-group">
+                <div className="platform-picker-head">
+                  <span className="field-label">Platform Tujuan (Multi-Platform)</span>
+                  <div className="platform-picker-controls">
+                    <span className="field-hint mono" aria-live="polite">
+                      {platformCount} platform dipilih
+                    </span>
+                    <button
+                      type="button"
+                      className={`btn btn-xs platform-toggle-all-btn${allPlatformsSelected ? " is-active" : ""}`}
+                      disabled={isBusyGlobal}
+                      onClick={handleToggleAllPlatforms}
+                      aria-pressed={allPlatformsSelected}
+                      title={allPlatformsSelected ? "Sisakan 1 platform" : "Centang semua platform"}
+                    >
+                      Semua Platform
+                    </button>
+                  </div>
+                </div>
+                <div
+                  className="platform-checkbox-group"
+                  role="group"
+                  aria-label="Pilih platform tujuan publikasi"
+                >
+                  {ALL_PUBLISH_PLATFORMS.map((plat) => {
+                    const checked = selectedPlatforms.includes(plat);
+                    return (
+                      <label
+                        key={plat}
+                        className={`platform-check-pill${checked ? " is-checked" : ""}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={isBusyGlobal}
+                          onChange={() => handleTogglePlatform(plat)}
+                        />
+                        <span>{PLATFORM_LABELS[plat]}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {platformCount === 0 && (
+                  <span className="tiktok-consent-hint" role="alert">
+                    Pilih minimal 1 platform tujuan sebelum menyimpan atau mempublish jadwal.
+                  </span>
+                )}
               </div>
 
               <div className="two-col">
@@ -725,6 +1043,7 @@ export function CalendarModal({
                     type="text"
                     className="text-input"
                     value={title}
+                    disabled={isBusyGlobal}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder="Judul singkat yang menarik perhatian..."
                   />
@@ -738,6 +1057,7 @@ export function CalendarModal({
                     type="text"
                     className="text-input mono"
                     value={hashtagsText}
+                    disabled={isBusyGlobal}
                     onChange={(e) => setHashtagsText(e.target.value)}
                     placeholder="#podcast #shorts #klipdesk"
                   />
@@ -753,12 +1073,21 @@ export function CalendarModal({
                   className="text-area"
                   rows={2}
                   value={caption}
-                  onChange={(e) => setCaption(e.target.value)}
+                  disabled={isBusyGlobal}
+                  onChange={(e) => {
+                    setCaption(e.target.value);
+                    setCaptionDirty(true);
+                  }}
                   placeholder="Tulis caption dan CTA untuk audiens..."
                 />
+                {platformCount > 1 && !captionDirty && (
+                  <span className="field-hint">
+                    Caption otomatis menyesuaikan copy masing-masing platform dari klip (kecuali Anda ubah manual).
+                  </span>
+                )}
               </div>
 
-              {platform === "tiktok" && (
+              {includesTikTok && (
                 <div
                   className="tiktok-compliance-panel"
                   role="region"
@@ -770,7 +1099,7 @@ export function CalendarModal({
                       <button
                         type="button"
                         className="btn btn-ghost btn-xs"
-                        disabled={loadingCreatorInfo}
+                        disabled={loadingCreatorInfo || isBusyGlobal}
                         onClick={() => void loadTikTokCreatorInfo()}
                       >
                         {loadingCreatorInfo ? "Memuat Info..." : "Segarkan Info Kreator"}
@@ -833,6 +1162,7 @@ export function CalendarModal({
                       id="cal-tiktok-privacy-select"
                       className="select-input"
                       value={tiktokPrivacyLevel}
+                      disabled={isBusyGlobal}
                       onChange={(e) => setTiktokPrivacyLevel(e.target.value as TikTokPrivacyLevel)}
                     >
                       {availableTikTokPrivacyOptions.map((opt) => (
@@ -854,7 +1184,7 @@ export function CalendarModal({
                         <input
                           type="checkbox"
                           checked={tiktokAllowComment}
-                          disabled={Boolean(tiktokCreatorInfo?.comment_disabled)}
+                          disabled={Boolean(tiktokCreatorInfo?.comment_disabled) || isBusyGlobal}
                           onChange={(e) => setTiktokAllowComment(e.target.checked)}
                         />
                         <span>Izinkan Komentar</span>
@@ -868,7 +1198,7 @@ export function CalendarModal({
                         <input
                           type="checkbox"
                           checked={tiktokAllowDuet}
-                          disabled={Boolean(tiktokCreatorInfo?.duet_disabled)}
+                          disabled={Boolean(tiktokCreatorInfo?.duet_disabled) || isBusyGlobal}
                           onChange={(e) => setTiktokAllowDuet(e.target.checked)}
                         />
                         <span>Izinkan Duet</span>
@@ -882,7 +1212,7 @@ export function CalendarModal({
                         <input
                           type="checkbox"
                           checked={tiktokAllowStitch}
-                          disabled={Boolean(tiktokCreatorInfo?.stitch_disabled)}
+                          disabled={Boolean(tiktokCreatorInfo?.stitch_disabled) || isBusyGlobal}
                           onChange={(e) => setTiktokAllowStitch(e.target.checked)}
                         />
                         <span>Izinkan Stitch</span>
@@ -898,6 +1228,7 @@ export function CalendarModal({
                       id="cal-tiktok-music-consent"
                       type="checkbox"
                       checked={tiktokMusicConsent}
+                      disabled={isBusyGlobal}
                       onChange={(e) => setTiktokMusicConsent(e.target.checked)}
                     />
                     <span>
@@ -909,19 +1240,37 @@ export function CalendarModal({
                   {!tiktokMusicConsent && (
                     <span className="tiktok-consent-hint" role="alert">
                       Wajib centang Konfirmasi Musik & Persetujuan Posting di atas sebelum menyimpan
-                      jadwal TikTok.
+                      atau mempublish jadwal TikTok.
                     </span>
                   )}
                 </div>
               )}
 
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              {formProgress && (
+                <div className="calendar-live-progress mono" role="status" aria-live="polite">
+                  {formProgress}
+                </div>
+              )}
+
+              <div className="calendar-form-actions">
                 <button
                   type="submit"
-                  className="btn btn-primary"
-                  disabled={creating || (platform === "tiktok" && !tiktokMusicConsent)}
+                  className="btn"
+                  disabled={isBusyGlobal || submitBlockedByTikTok}
                 >
-                  {creating ? "Menyimpan Jadwal..." : "Tambahkan ke Kalender"}
+                  {creating && !formProgress?.startsWith("Mempublish")
+                    ? "Menyimpan Jadwal..."
+                    : `Simpan Jadwal (${platformCount} Platform)`}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={isBusyGlobal || submitBlockedByTikTok}
+                  onClick={() => void handleSubmitMultiPlatform(true)}
+                >
+                  {creating && formProgress?.startsWith("Mempublish")
+                    ? "Mempublish..."
+                    : `Simpan & Publish Sekarang (${platformCount} Platform)`}
                 </button>
               </div>
             </form>
@@ -930,9 +1279,9 @@ export function CalendarModal({
 
         {/* Daftar Jadwal */}
         <section className="dialog-section">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-            <h3>2. Daftar Jadwal ({filteredPosts.length})</h3>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <div className="calendar-section-head">
+            <h3>2. Daftar Jadwal Publikasi</h3>
+            <div className="calendar-toolbar">
               <select
                 aria-label="Filter berdasarkan platform"
                 className="select-input"
@@ -946,29 +1295,107 @@ export function CalendarModal({
                 <option value="youtube_shorts">YouTube Shorts</option>
               </select>
 
-              <select
-                aria-label="Filter berdasarkan status"
-                className="select-input"
-                style={{ width: 146, minHeight: 32, padding: "4px 8px", fontSize: 12 }}
-                value={filterStatus}
-                onChange={(e) => setFilterStatus(e.target.value as ScheduledPost["status"] | "all")}
-              >
-                <option value="all">Semua Status</option>
-                <option value="draft">Draft</option>
-                <option value="scheduled">Terjadwal</option>
-                <option value="published">Terpublikasi</option>
-                <option value="failed">Gagal</option>
-              </select>
+              {activeTab === "pending" && (
+                <select
+                  aria-label="Filter status belum terpublikasi"
+                  className="select-input"
+                  style={{ width: 146, minHeight: 32, padding: "4px 8px", fontSize: 12 }}
+                  value={pendingStatusFilter}
+                  onChange={(e) => setPendingStatusFilter(e.target.value as PendingStatusFilter)}
+                >
+                  <option value="all">Semua Status</option>
+                  <option value="scheduled">Terjadwal</option>
+                  <option value="draft">Draft</option>
+                  <option value="failed">Gagal / Error</option>
+                </select>
+              )}
 
-              <button type="button" className="btn btn-ghost btn-xs" onClick={() => void loadPosts()} disabled={loading}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => void loadPosts()}
+                disabled={loading || isBusyGlobal}
+              >
                 {loading ? "Memuat..." : "Muat Ulang"}
               </button>
             </div>
           </div>
 
+          <div className="calendar-tabs" role="tablist" aria-label="Kategori status publikasi">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "pending"}
+              className={`calendar-tab-btn${activeTab === "pending" ? " is-active" : ""}`}
+              onClick={() => setActiveTab("pending")}
+            >
+              <span>Belum Terpublikasi & Error</span>
+              <span className="calendar-tab-count mono">{pendingAllPosts.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "published"}
+              className={`calendar-tab-btn${activeTab === "published" ? " is-active" : ""}`}
+              onClick={() => setActiveTab("published")}
+            >
+              <span>Sudah Terpublikasi</span>
+              <span className="calendar-tab-count mono">{publishedAllPosts.length}</span>
+            </button>
+          </div>
+
+          {activeTab === "pending" && visiblePendingPosts.length > 0 && (
+            <div className="calendar-batch-bar">
+              <label className="calendar-batch-select-all">
+                <input
+                  type="checkbox"
+                  checked={allVisiblePendingSelected}
+                  disabled={isBusyGlobal}
+                  onChange={handleToggleSelectAllVisiblePending}
+                />
+                <span>
+                  {selectedVisiblePendingPosts.length > 0
+                    ? `${selectedVisiblePendingPosts.length} dari ${visiblePendingPosts.length} dipilih`
+                    : `Pilih Semua (${visiblePendingPosts.length})`}
+                </span>
+              </label>
+
+              <div className="calendar-batch-actions">
+                {selectedVisiblePendingPosts.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={isBusyGlobal}
+                    onClick={() => void handleBatchPublish(selectedVisiblePendingPosts)}
+                  >
+                    {batchPublishing
+                      ? "Mempublish..."
+                      : `Publish Terpilih (${selectedVisiblePendingPosts.length})`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={isBusyGlobal}
+                  onClick={() => void handleBatchPublish(visiblePendingPosts)}
+                >
+                  {batchPublishing
+                    ? "Mempublish..."
+                    : `Publish Semua (${visiblePendingPosts.length})`}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {batchProgress && (
+            <div className="calendar-live-progress mono" role="status" aria-live="polite">
+              {batchProgress}
+            </div>
+          )}
+
           {loading && posts.length === 0 ? (
             <span className="field-hint">Memuat daftar jadwal publikasi...</span>
-          ) : filteredPosts.length === 0 ? (
+          ) : visiblePosts.length === 0 ? (
             <div
               style={{
                 padding: "20px 14px",
@@ -980,15 +1407,20 @@ export function CalendarModal({
                 fontSize: 13,
               }}
             >
-              Belum ada jadwal yang sesuai filter. Tambahkan jadwal baru dari form di atas.
+              {activeTab === "pending"
+                ? "Tidak ada jadwal belum terpublikasi atau error yang sesuai filter."
+                : "Belum ada konten yang sudah terpublikasi untuk filter ini."}
             </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {filteredPosts.map((post) => {
+              {visiblePosts.map((post) => {
                 const isPublishing = publishingId === post.id;
                 const isCheckingStatus = checkingStatusId === post.id;
                 const isDeleting = deletingId === post.id;
                 const isUpdating = updatingId === post.id;
+                const isFailed = post.status === "failed";
+                const isPublished = post.status === "published";
+                const isSelected = selectedPendingIds.includes(post.id);
                 const showConsentPrompt = consentPromptPostId === post.id;
                 const postPrivacy = post.tiktok_privacy_level || "SELF_ONLY";
                 const allowedInteractions = [
@@ -996,19 +1428,11 @@ export function CalendarModal({
                   post.tiktok_allow_duet ? "Duet" : null,
                   post.tiktok_allow_stitch ? "Stitch" : null,
                 ].filter(Boolean) as string[];
+                const cardClassName = `calendar-post-card${isFailed ? " is-failed" : ""}${
+                  isPublished ? " is-published" : ""
+                }`;
                 return (
-                  <article
-                    key={post.id}
-                    style={{
-                      background: "var(--bg-well)",
-                      border: "1px solid var(--border-subtle)",
-                      borderRadius: "var(--radius-md)",
-                      padding: 12,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 8,
-                    }}
-                  >
+                  <article key={post.id} className={cardClassName}>
                     <div
                       style={{
                         display: "flex",
@@ -1018,57 +1442,79 @@ export function CalendarModal({
                         flexWrap: "wrap",
                       }}
                     >
-                      <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, flex: 1 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
-                          <span
-                            className="mono"
-                            style={{
-                              ...statusBadgeStyle(post.status),
-                              padding: "2px 7px",
-                              borderRadius: "var(--radius-xs)",
-                              fontSize: 11,
-                              fontWeight: 700,
-                            }}
-                          >
-                            {STATUS_LABELS[post.status]}
-                          </span>
-                          <span className="theme-tag" style={{ fontSize: 11, padding: "2px 7px" }}>
-                            {PLATFORM_LABELS[post.platform]}
-                          </span>
-                          <span className="field-hint mono">{formatScheduleReadable(post.scheduled_at)}</span>
+                      <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0, flex: 1 }}>
+                        {!isPublished && (
+                          <input
+                            type="checkbox"
+                            className="calendar-post-checkbox"
+                            aria-label={`Pilih jadwal ${post.title || PLATFORM_LABELS[post.platform]}`}
+                            checked={isSelected}
+                            disabled={isBusyGlobal || isPublishing}
+                            onChange={() => handleTogglePendingSelect(post.id)}
+                          />
+                        )}
+                        <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, flex: 1 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                            <span
+                              className="mono"
+                              style={{
+                                ...statusBadgeStyle(post.status),
+                                padding: "2px 7px",
+                                borderRadius: "var(--radius-xs)",
+                                fontSize: 11,
+                                fontWeight: 700,
+                              }}
+                            >
+                              {STATUS_LABELS[post.status]}
+                            </span>
+                            <span className="theme-tag" style={{ fontSize: 11, padding: "2px 7px" }}>
+                              {PLATFORM_LABELS[post.platform]}
+                            </span>
+                            <span className="field-hint mono">{formatScheduleReadable(post.scheduled_at)}</span>
+                          </div>
+                          <strong style={{ fontSize: 14, color: "var(--ink-primary)" }}>{post.title}</strong>
                         </div>
-                        <strong style={{ fontSize: 14, color: "var(--ink-primary)" }}>{post.title}</strong>
                       </div>
 
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                        <select
-                          aria-label={`Ubah status jadwal ${post.title}`}
-                          className="select-input"
-                          style={{ width: 118, minHeight: 28, padding: "2px 7px", fontSize: 11.5 }}
-                          value={post.status}
-                          disabled={isUpdating || isPublishing}
-                          onChange={(e) => void handleStatusChange(post.id, e.target.value as ScheduledPost["status"])}
-                        >
-                          <option value="draft">Draft</option>
-                          <option value="scheduled">Terjadwal</option>
-                          <option value="published">Terpublikasi</option>
-                          <option value="failed">Gagal</option>
-                        </select>
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-xs"
-                          onClick={() => void handlePublishNow(post)}
-                          disabled={isPublishing || isDeleting}
-                        >
-                          {isPublishing ? "Mempublikasikan..." : "Publish Sekarang"}
-                        </button>
+                        {!isPublished && (
+                          <select
+                            aria-label={`Ubah status jadwal ${post.title}`}
+                            className="select-input"
+                            style={{ width: 124, minHeight: 28, padding: "2px 7px", fontSize: 11.5 }}
+                            value={post.status}
+                            disabled={isUpdating || isPublishing || isBusyGlobal}
+                            onChange={(e) =>
+                              void handleStatusChange(post.id, e.target.value as ScheduledPost["status"])
+                            }
+                          >
+                            <option value="draft">Draft</option>
+                            <option value="scheduled">Terjadwal</option>
+                            <option value="published">Terpublikasi</option>
+                            <option value="failed">Gagal / Error</option>
+                          </select>
+                        )}
+                        {!isPublished && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-xs"
+                            onClick={() => void handlePublishNow(post)}
+                            disabled={isPublishing || isDeleting || isBusyGlobal}
+                          >
+                            {isPublishing
+                              ? "Mempublikasikan..."
+                              : isFailed
+                                ? "Coba Publish Lagi"
+                                : "Publish Sekarang"}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn-danger btn-xs"
                           onClick={() => void handleDelete(post.id)}
-                          disabled={isDeleting || isPublishing}
+                          disabled={isDeleting || isPublishing || isBusyGlobal}
                         >
-                          {isDeleting ? "..." : "Hapus"}
+                          {isDeleting ? "..." : isPublished ? "Hapus Riwayat" : "Hapus"}
                         </button>
                       </div>
                     </div>
@@ -1108,7 +1554,7 @@ export function CalendarModal({
                             <button
                               type="button"
                               className="btn btn-xs"
-                              disabled={isCheckingStatus || isPublishing}
+                              disabled={isCheckingStatus || isPublishing || isBusyGlobal}
                               onClick={() => void handleRefreshTikTokStatus(post)}
                             >
                               {isCheckingStatus ? "Mengecek..." : "Cek Status TikTok"}

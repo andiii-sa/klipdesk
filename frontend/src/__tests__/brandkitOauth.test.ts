@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  ALL_PUBLISH_PLATFORMS,
+  getPostSortKey,
+  resolveCaptionForBatch,
+  sortPostsNewestFirst,
+  splitPostsByTab,
+} from "../components/CalendarModal";
+import type { ClipItem, ScheduledPost } from "../types";
+import {
   createScheduledPost,
   deleteBumper,
   deleteFont,
@@ -424,5 +432,88 @@ describe("Brand Kit Fonts, Bumpers, and 1-Click OAuth HTTP contracts", () => {
     expect(parsedBody.tiktok_allow_duet).toBe(false);
     expect(parsedBody.tiktok_allow_stitch).toBe(true);
     expect(parsedBody.tiktok_music_consent).toBe(true);
+  });
+});
+
+describe("CalendarModal multi-platform, tab splitting, and newest-first sorting", () => {
+  const makePost = (overrides: Partial<ScheduledPost>): ScheduledPost => ({
+    id: overrides.id ?? "post_1",
+    project_id: "proj_1",
+    clip_id: "clip_1",
+    platform: overrides.platform ?? "tiktok",
+    scheduled_at: overrides.scheduled_at ?? "2026-12-28T10:00:00Z",
+    title: overrides.title ?? "Sample Clip",
+    caption: overrides.caption ?? "Caption",
+    hashtags: overrides.hashtags ?? ["#klipdesk"],
+    status: overrides.status ?? "scheduled",
+    created_at: overrides.created_at,
+    updated_at: overrides.updated_at,
+    error: overrides.error ?? null,
+    publish_url: overrides.publish_url ?? null,
+  });
+
+  it("defaults multi-platform list to all 3 platforms", () => {
+    expect(ALL_PUBLISH_PLATFORMS).toEqual(["tiktok", "instagram_reels", "youtube_shorts"]);
+  });
+
+  it("computes sort key from updated_at, then created_at, then scheduled_at and sorts newest first", () => {
+    const oldest = makePost({
+      id: "old",
+      scheduled_at: "2026-12-27T08:00:00Z",
+      created_at: "2026-12-27T08:00:00Z",
+    });
+    const middle = makePost({
+      id: "mid",
+      scheduled_at: "2026-12-26T08:00:00Z",
+      created_at: "2026-12-27T09:00:00Z",
+    });
+    const newestUpdated = makePost({
+      id: "newest",
+      scheduled_at: "2026-12-25T08:00:00Z",
+      created_at: "2026-12-27T07:00:00Z",
+      updated_at: "2026-12-27T12:30:00Z",
+    });
+
+    expect(getPostSortKey(newestUpdated)).toBe("2026-12-27T12:30:00Z");
+    expect(getPostSortKey(middle)).toBe("2026-12-27T09:00:00Z");
+    expect(getPostSortKey(makePost({ id: "fallback", scheduled_at: "2026-12-29T01:00:00Z" }))).toBe(
+      "2026-12-29T01:00:00Z",
+    );
+
+    const sorted = sortPostsNewestFirst([oldest, middle, newestUpdated]);
+    expect(sorted.map((p) => p.id)).toEqual(["newest", "mid", "old"]);
+  });
+
+  it("splits pending/error posts from published posts with newest-first ordering in both tabs", () => {
+    const items: ScheduledPost[] = [
+      makePost({ id: "pub_old", status: "published", updated_at: "2026-12-27T09:00:00Z" }),
+      makePost({ id: "sched_1", status: "scheduled", created_at: "2026-12-27T10:00:00Z" }),
+      makePost({ id: "failed_new", status: "failed", updated_at: "2026-12-27T14:00:00Z", error: "OAuth expired" }),
+      makePost({ id: "draft_old", status: "draft", created_at: "2026-12-27T07:00:00Z" }),
+      makePost({ id: "pub_new", status: "published", updated_at: "2026-12-27T15:00:00Z" }),
+    ];
+
+    const { pending, published } = splitPostsByTab(items);
+    expect(pending.map((p) => p.id)).toEqual(["failed_new", "sched_1", "draft_old"]);
+    expect(published.map((p) => p.id)).toEqual(["pub_new", "pub_old"]);
+  });
+
+  it("resolves per-platform clip copy automatically unless user manually edited caption", () => {
+    const clip = {
+      id: "clip_1",
+      title: "Fallback Title",
+      hook_text: "Fallback Hook",
+      social_caption: "Generic Social Caption",
+      platform_copy: {
+        tiktok: "TikTok Native Copy",
+        reels: "Instagram Reels Copy",
+        shorts: "YouTube Shorts Copy",
+      },
+    } as unknown as ClipItem;
+
+    expect(resolveCaptionForBatch(clip, "tiktok", "Manual Caption", false)).toBe("TikTok Native Copy");
+    expect(resolveCaptionForBatch(clip, "instagram_reels", "Manual Caption", false)).toBe("Instagram Reels Copy");
+    expect(resolveCaptionForBatch(clip, "youtube_shorts", "Manual Caption", false)).toBe("YouTube Shorts Copy");
+    expect(resolveCaptionForBatch(clip, "instagram_reels", "  Manual Caption  ", true)).toBe("Manual Caption");
   });
 });

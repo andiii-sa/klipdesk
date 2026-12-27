@@ -3476,6 +3476,222 @@ dialog.app-dialog.stitch-modal {
   flex-wrap: wrap;
 }
 
+/* Calendar Multi-Platform Selector, Tabs, Batch Publish Bar & Status Cards */
+.platform-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.platform-picker-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.platform-toggle-all-btn.is-active {
+  border-color: var(--accent-border);
+  background: var(--accent-wash);
+  color: var(--ink-primary);
+}
+
+.platform-checkbox-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.platform-check-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-desk);
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.platform-check-pill:hover {
+  border-color: var(--accent-border);
+  color: var(--ink-primary);
+}
+
+.platform-check-pill.is-checked {
+  border-color: var(--accent-border);
+  background: var(--accent-wash);
+  color: var(--ink-primary);
+}
+
+.platform-check-pill input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.calendar-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.calendar-live-progress {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-wash);
+  color: #ffd5c2;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.calendar-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.calendar-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.calendar-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-desk);
+  border: 1px solid var(--border-subtle);
+}
+
+.calendar-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 700;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.calendar-tab-btn:hover {
+  background: var(--bg-well);
+  color: var(--ink-primary);
+}
+
+.calendar-tab-btn.is-active {
+  background: var(--bg-elevated);
+  border-color: var(--accent-border);
+  color: var(--ink-primary);
+}
+
+.calendar-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-desk);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.calendar-tab-btn.is-active .calendar-tab-count {
+  background: var(--accent-wash);
+  border-color: var(--accent-border);
+  color: #ffd5c2;
+}
+
+.calendar-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-desk);
+  border: 1px solid var(--border-strong);
+}
+
+.calendar-batch-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.calendar-batch-select-all input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+
+.calendar-batch-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.calendar-post-card {
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.calendar-post-card.is-failed {
+  border-color: rgba(232, 92, 92, 0.65);
+  border-left: 3px solid var(--status-error);
+  background: linear-gradient(90deg, rgba(232, 92, 92, 0.1), var(--bg-well) 40%);
+}
+
+.calendar-post-card.is-published {
+  border-color: rgba(59, 178, 115, 0.45);
+  border-left: 3px solid var(--status-ready);
+}
+
+.calendar-post-checkbox {
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
 /* Reduced motion (R-39) */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -3557,7 +3773,9 @@ dialog.app-dialog.stitch-modal {
   .runtime-info-grid,
   .oauth-cards-grid,
   .oauth-bar-compact,
-  .tiktok-toggles-row {
+  .tiktok-toggles-row,
+  .platform-checkbox-group,
+  .calendar-tabs {
     grid-template-columns: 1fr;
   }
   .platform-copy-tab {
