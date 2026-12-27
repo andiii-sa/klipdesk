@@ -150,7 +150,7 @@ class ScheduledPost(BaseModel):
     id: str
     project_id: str
     clip_id: str
-    platform: Literal["youtube_shorts", "tiktok", "instagram_reels"] = "tiktok"
+    platform: Literal["youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"] = "tiktok"
     scheduled_at: str
     title: str
     caption: str = ""
@@ -571,7 +571,7 @@ class StitchClipRequest(BaseModel):
 class CreateScheduledPostRequest(BaseModel):
     project_id: str
     clip_id: str
-    platform: Literal["youtube_shorts", "tiktok", "instagram_reels"] = "tiktok"
+    platform: Literal["youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"] = "tiktok"
     scheduled_at: str
     title: str = ""
     caption: str = ""
@@ -584,7 +584,7 @@ class CreateScheduledPostRequest(BaseModel):
 
 
 class UpdateScheduledPostRequest(BaseModel):
-    platform: Optional[Literal["youtube_shorts", "tiktok", "instagram_reels"]] = None
+    platform: Optional[Literal["youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"]] = None
     scheduled_at: Optional[str] = None
     title: Optional[str] = None
     caption: Optional[str] = None
@@ -613,7 +613,7 @@ class GenerateDubRequest(BaseModel):
     mix_mode: Literal["duck_original", "replace"] = "duck_original"
 
 
-OAuthProvider = Literal["youtube", "tiktok", "instagram"]
+OAuthProvider = Literal["youtube", "tiktok", "instagram", "facebook"]
 
 
 class OAuthConnectionStatus(BaseModel):

@@ -29,6 +29,11 @@ const OAUTH_PLATFORM_META: Array<{
   { provider: "youtube", label: "YouTube Shorts", subtitle: "Google OAuth 2.0" },
   { provider: "tiktok", label: "TikTok", subtitle: "Content Posting API" },
   { provider: "instagram", label: "Instagram Reels", subtitle: "Meta Graph API" },
+  {
+    provider: "facebook",
+    label: "Facebook Reels",
+    subtitle: "Facebook Page Reels API v21 (pakai Meta App ID & Secret)",
+  },
 ];
 
 const DEFAULT_LLM_MODELS: Record<LlmProvider, string> = {
@@ -311,7 +316,10 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
         tiktokClientKey.trim() && (tiktokClientSecret.trim() || settings?.has_tiktok_client_secret),
       );
     }
-    return Boolean(metaAppId.trim() && (metaAppSecret.trim() || settings?.has_meta_app_secret));
+    if (provider === "instagram" || provider === "facebook") {
+      return Boolean(metaAppId.trim() && (metaAppSecret.trim() || settings?.has_meta_app_secret));
+    }
+    return false;
   };
 
   const [lastCopiedOauthUrl, setLastCopiedOauthUrl] = useState<{ label: string; url: string } | null>(null);
@@ -1022,7 +1030,7 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
                 <div className="two-col">
                   <div className="field-group">
                     <label className="field-label" htmlFor="set-meta-app-id">
-                      Instagram / Meta App ID
+                      Meta App ID (Instagram & Facebook)
                     </label>
                     <input
                       id="set-meta-app-id"
@@ -1037,7 +1045,7 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
                   <div className="field-group">
                     <div className="panel-header-row">
                       <label className="field-label" htmlFor="set-meta-app-secret">
-                        Instagram / Meta App Secret
+                        Meta App Secret (Instagram & Facebook)
                       </label>
                       {settings?.has_meta_app_secret && (
                         <span className="status-badge-pill is-ready mono">Tersimpan</span>
@@ -1056,7 +1064,7 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
                 </div>
 
                 <span className="field-hint mono">
-                  Redirect URI: YouTube/TikTok = http://127.0.0.1:8000/api/oauth/&lt;provider&gt;/callback | Instagram/Meta = https://andiii-sa.github.io/klipdesk/oauth-callback.html
+                  Redirect URI: YouTube/TikTok = http://127.0.0.1:8000/api/oauth/&lt;provider&gt;/callback | Instagram & Facebook = https://andiii-sa.github.io/klipdesk/oauth-callback.html
                 </span>
               </div>
             </details>
@@ -1074,8 +1082,8 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
                 placeholder="https://hooks.zapier.com/hooks/catch/..."
               />
               <span className="field-hint">
-                Mengirim metadata klip, caption, hashtag, dan lokasi MP4 untuk otomatisasi publish ke TikTok dan
-                Instagram Reels.
+                Mengirim metadata klip, caption, hashtag, dan lokasi MP4 untuk otomatisasi publish ke TikTok,
+                Instagram Reels, dan Facebook Reels.
               </span>
             </div>
 

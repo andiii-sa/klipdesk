@@ -151,6 +151,7 @@ _OAUTH_PROVIDER_LABELS = {
     "youtube": "YouTube",
     "tiktok": "TikTok",
     "instagram": "Instagram",
+    "facebook": "Facebook",
 }
 
 _INITIAL_FONTS_DIR = FONTS_DIR
@@ -2156,6 +2157,7 @@ def create_calendar_post_endpoint(req: CreateScheduledPostRequest):
             plat_map = {
                 "tiktok": "tiktok",
                 "instagram_reels": "reels",
+                "facebook_reels": "reels",
                 "youtube_shorts": "shorts",
             }
             plat_key = plat_map.get(req.platform, "tiktok")
@@ -2628,9 +2630,10 @@ async def oauth_tiktok_creator_info_endpoint():
 
 @app.post("/api/oauth/{provider}/start")
 def oauth_start_endpoint(provider: OAuthProvider, request: Request):
-    if provider == "instagram":
+    if provider in ("instagram", "facebook"):
         redirect_uri = (
-            os.getenv("KLIPDESK_INSTAGRAM_REDIRECT_URI", "").strip()
+            os.getenv("KLIPDESK_META_REDIRECT_URI", "").strip()
+            or os.getenv("KLIPDESK_INSTAGRAM_REDIRECT_URI", "").strip()
             or "https://andiii-sa.github.io/klipdesk/oauth-callback.html"
         )
     else:

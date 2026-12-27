@@ -26,6 +26,7 @@ export type PendingStatusFilter = "all" | "scheduled" | "draft" | "failed";
 export const ALL_PUBLISH_PLATFORMS: PublishPlatform[] = [
   "tiktok",
   "instagram_reels",
+  "facebook_reels",
   "youtube_shorts",
 ];
 
@@ -33,11 +34,13 @@ const COMPACT_OAUTH_PLATFORMS: Array<{ provider: OAuthProvider; label: string }>
   { provider: "youtube", label: "YouTube" },
   { provider: "tiktok", label: "TikTok" },
   { provider: "instagram", label: "Instagram" },
+  { provider: "facebook", label: "Facebook" },
 ];
 
 const PLATFORM_LABELS: Record<PublishPlatform, string> = {
   tiktok: "TikTok",
   instagram_reels: "Instagram Reels",
+  facebook_reels: "Facebook Reels",
   youtube_shorts: "YouTube Shorts",
 };
 
@@ -127,6 +130,16 @@ function statusBadgeStyle(status: ScheduledPost["status"]): React.CSSProperties 
 }
 
 export function pickCaptionForPlatform(clip: ClipItem, platform: PublishPlatform): string {
+  if (platform === "facebook_reels") {
+    return (
+      clip.platform_copy?.facebook?.trim() ||
+      clip.platform_copy?.instagram?.trim() ||
+      clip.social_caption?.trim() ||
+      clip.platform_copy?.reels?.trim() ||
+      clip.hook_text?.trim() ||
+      clip.title
+    );
+  }
   const mapKey =
     platform === "tiktok" ? "tiktok" : platform === "instagram_reels" ? "reels" : "shorts";
   const platCopy = clip.platform_copy?.[mapKey]?.trim();
@@ -205,10 +218,8 @@ export function CalendarModal({
 
   const clips = project?.clips ?? [];
   const [selectedClipId, setSelectedClipId] = useState<string>("");
-  const [selectedPlatforms, setSelectedPlatforms] = useState<PublishPlatform[]>([
-    "tiktok",
-    "instagram_reels",
-    "youtube_shorts",
+  const [selectedPlatforms, setSelectedPlatforms] = useState<PublishPlatform[]>(() => [
+    ...ALL_PUBLISH_PLATFORMS,
   ]);
   const [scheduledAt, setScheduledAt] = useState<string>(defaultScheduleDateTimeLocal);
   const [title, setTitle] = useState<string>("");
@@ -858,8 +869,8 @@ export function CalendarModal({
         <div>
           <h2 id="calendar-dialog-title">Kalender Konten & Direct Publish</h2>
           <span className="field-hint" style={{ display: "block", marginTop: 2 }}>
-            Jadwalkan dan publish klip serentak ke TikTok, Instagram Reels, YouTube Shorts, atau ekspor CSV ke
-            Buffer/Metricool.
+            Jadwalkan dan publish klip serentak ke TikTok, Instagram Reels, Facebook Reels, YouTube Shorts, atau ekspor
+            CSV ke Buffer/Metricool.
           </span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
@@ -1292,6 +1303,7 @@ export function CalendarModal({
                 <option value="all">Semua Platform</option>
                 <option value="tiktok">TikTok</option>
                 <option value="instagram_reels">Instagram Reels</option>
+                <option value="facebook_reels">Facebook Reels</option>
                 <option value="youtube_shorts">YouTube Shorts</option>
               </select>
 
@@ -1630,8 +1642,8 @@ export function CalendarModal({
 
       <div className="dialog-foot">
         <span className="field-hint">
-          Direct Publish mendukung TikTok Content Posting API, YouTube OAuth, Instagram, dan Webhook
-          (Make/Zapier/n8n) yang diatur di Pengaturan.
+          Direct Publish mendukung TikTok Content Posting API, YouTube OAuth, Instagram Reels, Facebook Reels, dan
+          Webhook (Make/Zapier/n8n) yang diatur di Pengaturan.
         </span>
         <button type="button" className="btn btn-ghost" onClick={() => dialogRef.current?.close()}>
           Selesai

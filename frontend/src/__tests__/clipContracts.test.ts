@@ -49,6 +49,8 @@ import type {
   ClipStyle,
   DubMixMode,
   MultiRatioRender,
+  OAuthProvider,
+  PublishPlatform,
   RepurposeKit,
   ScheduledPost,
   VoiceDenoiseMode,
@@ -246,6 +248,20 @@ describe("Domain data contracts and invariants", () => {
       error: null,
     };
 
+    const fbPost: ScheduledPost = {
+      id: "post-102",
+      project_id: "proj-1",
+      clip_id: "clip-42",
+      platform: "facebook_reels",
+      scheduled_at: "2026-12-29T13:00:00Z",
+      title: "Retention Framework FB Reels",
+      caption: "Share this with your Facebook Page audience.",
+      hashtags: ["#facebookreels", "#klipdesk"],
+      status: "scheduled",
+      publish_url: null,
+      error: null,
+    };
+
     const job: BatchJobItem = {
       id: "job-7",
       source_type: "file",
@@ -259,9 +275,14 @@ describe("Domain data contracts and invariants", () => {
       error: null,
     };
 
+    expectTypeOf<PublishPlatform>().toEqualTypeOf<
+      "youtube_shorts" | "tiktok" | "instagram_reels" | "facebook_reels"
+    >();
+    expectTypeOf<OAuthProvider>().toEqualTypeOf<"youtube" | "tiktok" | "instagram" | "facebook">();
     expect(kit.youtube_chapters[1].start_sec).toBe(195);
     expect(kit.linkedin_carousel[0].slide_number).toBe(1);
-    expect(["youtube_shorts", "tiktok", "instagram_reels"]).toContain(post.platform);
+    expect(["youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"]).toContain(post.platform);
+    expect(["youtube_shorts", "tiktok", "instagram_reels", "facebook_reels"]).toContain(fbPost.platform);
     expect(["draft", "scheduled", "published", "failed"]).toContain(post.status);
     expect(["youtube", "file"]).toContain(job.source_type);
     expect(["queued", "running", "done", "error"]).toContain(job.status);

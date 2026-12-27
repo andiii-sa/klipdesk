@@ -217,7 +217,7 @@ describe("Brand Kit Fonts, Bumpers, and 1-Click OAuth HTTP contracts", () => {
     expect(init?.method).toBe("DELETE");
   });
 
-  it("getOAuthStatus, startOAuth, and disconnectOAuth use expected HTTP endpoints", async () => {
+  it("getOAuthStatus, startOAuth, and disconnectOAuth use expected HTTP endpoints including facebook", async () => {
     fetchMock.mockResolvedValueOnce(
       realJsonResponse([
         {
@@ -241,16 +241,27 @@ describe("Brand Kit Fonts, Bumpers, and 1-Click OAuth HTTP contracts", () => {
           connected: false,
           account_name: "",
           expires_at: null,
-          has_client_config: false,
+          has_client_config: true,
           scopes: [],
+        },
+        {
+          provider: "facebook",
+          connected: true,
+          account_name: "KlipDesk Official Page",
+          expires_at: "2027-02-25T12:00:00Z",
+          has_client_config: true,
+          scopes: ["pages_show_list", "pages_manage_posts"],
         },
       ]),
     );
 
     const statuses = await getOAuthStatus();
-    expect(statuses).toHaveLength(3);
+    expect(statuses).toHaveLength(4);
     expect(statuses[0].provider).toBe("youtube");
     expect(statuses[0].connected).toBe(true);
+    expect(statuses[3].provider).toBe("facebook");
+    expect(statuses[3].connected).toBe(true);
+    expect(statuses[3].account_name).toBe("KlipDesk Official Page");
     expect(fetchMock.mock.calls[0][0]).toBe("/api/oauth/status");
 
     fetchMock.mockResolvedValueOnce(
@@ -279,6 +290,33 @@ describe("Brand Kit Fonts, Bumpers, and 1-Click OAuth HTTP contracts", () => {
     expect(disconnected).toEqual({ disconnected: true, provider: "tiktok" });
     expect(fetchMock.mock.calls[2][0]).toBe("/api/oauth/tiktok/disconnect");
     expect(fetchMock.mock.calls[2][1]?.method).toBe("POST");
+
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse({
+        auth_url:
+          "https://www.facebook.com/v21.0/dialog/oauth?client_id=meta123&state=fbstate",
+        state: "fbstate",
+        redirect_uri: "https://andiii-sa.github.io/klipdesk/oauth-callback.html",
+      }),
+    );
+
+    const fbStarted = await startOAuth("facebook");
+    expect(fbStarted.state).toBe("fbstate");
+    expect(fbStarted.auth_url).toContain("facebook.com/v21.0/dialog/oauth");
+    expect(fetchMock.mock.calls[3][0]).toBe("/api/oauth/facebook/start");
+    expect(fetchMock.mock.calls[3][1]?.method).toBe("POST");
+
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse({
+        disconnected: true,
+        provider: "facebook",
+      }),
+    );
+
+    const fbDisconnected = await disconnectOAuth("facebook");
+    expect(fbDisconnected).toEqual({ disconnected: true, provider: "facebook" });
+    expect(fetchMock.mock.calls[4][0]).toBe("/api/oauth/facebook/disconnect");
+    expect(fetchMock.mock.calls[4][1]?.method).toBe("POST");
   });
 
   it("handles HTTP 400 with real Response objects without Body has already been read errors", async () => {
@@ -452,8 +490,13 @@ describe("CalendarModal multi-platform, tab splitting, and newest-first sorting"
     publish_url: overrides.publish_url ?? null,
   });
 
-  it("defaults multi-platform list to all 3 platforms", () => {
-    expect(ALL_PUBLISH_PLATFORMS).toEqual(["tiktok", "instagram_reels", "youtube_shorts"]);
+  it("defaults multi-platform list to all 4 platforms including facebook_reels", () => {
+    expect(ALL_PUBLISH_PLATFORMS).toEqual([
+      "tiktok",
+      "instagram_reels",
+      "facebook_reels",
+      "youtube_shorts",
+    ]);
   });
 
   it("computes sort key from updated_at, then created_at, then scheduled_at and sorts newest first", () => {
@@ -498,7 +541,7 @@ describe("CalendarModal multi-platform, tab splitting, and newest-first sorting"
     expect(published.map((p) => p.id)).toEqual(["pub_new", "pub_old"]);
   });
 
-  it("resolves per-platform clip copy automatically unless user manually edited caption", () => {
+  it("resolves per-platform clip copy automatically including facebook_reels fallbacks unless user manually edited caption", () => {
     const clip = {
       id: "clip_1",
       title: "Fallback Title",
@@ -507,13 +550,41 @@ describe("CalendarModal multi-platform, tab splitting, and newest-first sorting"
       platform_copy: {
         tiktok: "TikTok Native Copy",
         reels: "Instagram Reels Copy",
+        facebook: "Facebook Reels Native Copy",
+        instagram: "Instagram Copy",
         shorts: "YouTube Shorts Copy",
       },
     } as unknown as ClipItem;
 
     expect(resolveCaptionForBatch(clip, "tiktok", "Manual Caption", false)).toBe("TikTok Native Copy");
     expect(resolveCaptionForBatch(clip, "instagram_reels", "Manual Caption", false)).toBe("Instagram Reels Copy");
+    expect(resolveCaptionForBatch(clip, "facebook_reels", "Manual Caption", false)).toBe("Facebook Reels Native Copy");
     expect(resolveCaptionForBatch(clip, "youtube_shorts", "Manual Caption", false)).toBe("YouTube Shorts Copy");
     expect(resolveCaptionForBatch(clip, "instagram_reels", "  Manual Caption  ", true)).toBe("Manual Caption");
+    expect(resolveCaptionForBatch(clip, "facebook_reels", "  Manual FB Caption  ", true)).toBe("Manual FB Caption");
+
+    const clipWithInstagramOnly = {
+      id: "clip_2",
+      title: "Fallback Title",
+      hook_text: "Fallback Hook",
+      social_caption: "Generic Social Caption",
+      platform_copy: {
+        instagram: "Instagram Fallback Copy",
+      },
+    } as unknown as ClipItem;
+    expect(resolveCaptionForBatch(clipWithInstagramOnly, "facebook_reels", "", false)).toBe(
+      "Instagram Fallback Copy",
+    );
+
+    const clipWithSocialCaptionOnly = {
+      id: "clip_3",
+      title: "Fallback Title",
+      hook_text: "Fallback Hook",
+      social_caption: "Generic Social Caption",
+      platform_copy: {},
+    } as unknown as ClipItem;
+    expect(resolveCaptionForBatch(clipWithSocialCaptionOnly, "facebook_reels", "", false)).toBe(
+      "Generic Social Caption",
+    );
   });
 });

@@ -16,6 +16,7 @@ PLATFORM_TO_OAUTH_PROVIDER: dict[str, str] = {
     "youtube_shorts": "youtube",
     "tiktok": "tiktok",
     "instagram_reels": "instagram",
+    "facebook_reels": "facebook",
 }
 
 _NO_CREDS_ERROR = (
@@ -101,6 +102,7 @@ def export_calendar_csv(
         for post in posts:
             date_str, time_str, _ = _parse_schedule_dt(post.scheduled_at)
             is_draft = "true" if post.status == "draft" else "false"
+            is_fb = "true" if post.platform == "facebook_reels" else "false"
             is_ig = "true" if post.platform == "instagram_reels" else "false"
             is_tt = "true" if post.platform == "tiktok" else "false"
             is_yt = "true" if post.platform == "youtube_shorts" else "false"
@@ -110,7 +112,7 @@ def export_calendar_csv(
                     date_str,
                     time_str,
                     is_draft,
-                    "false",
+                    is_fb,
                     "false",
                     "false",
                     is_ig,
@@ -309,7 +311,7 @@ async def publish_scheduled_post(
     cover_path: Optional[Path],
     settings: AppSettings,
 ) -> ScheduledPost:
-    """Publish a scheduled post via OAuth 1-Klik (YouTube/TikTok/Instagram) or Webhook URL.
+    """Publish a scheduled post via OAuth 1-Klik (YouTube/TikTok/Instagram/Facebook) or Webhook URL.
 
     Updates and returns `post` with `status`, `publish_url`, `error`, and `updated_at`.
     """
@@ -741,7 +743,169 @@ async def publish_scheduled_post(
             post.updated_at = _utc_now_iso()
             return post
 
-    # 4. Generic Webhook integration (Zapier / Make / n8n / custom publisher)
+    # 4. Direct Facebook Page Reels Resumable Upload API v21 (rupload.facebook.com)
+    if post.platform == "facebook_reels":
+        fb_user_token = oauth_token or await oauth.get_valid_access_token("instagram", settings)
+        if fb_user_token:
+            if not video_path or not Path(video_path).is_file():
+                post.status = "failed"
+                post.error = f"File video render tidak ditemukan: {video_path}"
+                post.updated_at = _utc_now_iso()
+                return post
+
+            vpath = Path(video_path)
+            file_bytes = vpath.read_bytes()
+            video_size = len(file_bytes)
+            if video_size <= 0:
+                post.status = "failed"
+                post.error = f"File video render kosong: {video_path}"
+                post.updated_at = _utc_now_iso()
+                return post
+
+            graph_base = "https://graph.facebook.com/v21.0"
+            try:
+                async with httpx.AsyncClient(timeout=300.0) as client:
+                    # Step 0: Resolve (page_id, page_access_token) from Facebook Pages
+                    page_id = ""
+                    page_access_token = ""
+
+                    pages_resp = await client.get(
+                        f"{graph_base}/me/accounts",
+                        params={
+                            "fields": "id,name,access_token",
+                            "access_token": fb_user_token,
+                        },
+                    )
+                    if pages_resp.status_code < 400:
+                        pages_data = pages_resp.json().get("data") or []
+                        for page in pages_data:
+                            if not isinstance(page, dict):
+                                continue
+                            pid = str(page.get("id") or "").strip()
+                            ptoken = str(page.get("access_token") or "").strip()
+                            if pid and ptoken:
+                                page_id = pid
+                                page_access_token = ptoken
+                                break
+
+                    if not page_id or not page_access_token:
+                        # Fallback: check pages owned/managed inside Meta Business Portfolios
+                        biz_resp = await client.get(
+                            f"{graph_base}/me/businesses",
+                            params={
+                                "fields": "id,name,owned_pages{id,name,access_token},client_pages{id,name,access_token}",
+                                "access_token": fb_user_token,
+                            },
+                        )
+                        if biz_resp.status_code < 400:
+                            for biz in biz_resp.json().get("data") or []:
+                                if not isinstance(biz, dict):
+                                    continue
+                                for key in ("owned_pages", "client_pages"):
+                                    pages_list = (biz.get(key) or {}).get("data") or []
+                                    for page in pages_list:
+                                        if not isinstance(page, dict):
+                                            continue
+                                        pid = str(page.get("id") or "").strip()
+                                        ptoken = str(page.get("access_token") or "").strip()
+                                        if pid and ptoken:
+                                            page_id = pid
+                                            page_access_token = ptoken
+                                            break
+                                    if page_id and page_access_token:
+                                        break
+                                if page_id and page_access_token:
+                                    break
+
+                    if not page_id or not page_access_token:
+                        if webhook_url:
+                            return await _publish_via_webhook(
+                                post=post,
+                                video_path=video_path,
+                                cover_path=cover_path,
+                                webhook_url=webhook_url,
+                                extra_payload={
+                                    "meta_access_token": fb_user_token,
+                                    "oauth_provider": "facebook",
+                                },
+                            )
+                        raise RuntimeError(
+                            "Belum ada Facebook Page yang terpilih pada izin login Facebook Anda. "
+                            "Hubungkan ulang Facebook dan pastikan minimal 1 Facebook Page dicentang dengan izin pages_manage_posts."
+                        )
+
+                    # Step 1: Initialize Facebook Reels upload session (upload_phase=start)
+                    start_resp = await client.post(
+                        f"{graph_base}/{page_id}/video_reels",
+                        json={
+                            "upload_phase": "start",
+                            "access_token": page_access_token,
+                        },
+                    )
+                    if start_resp.status_code >= 400:
+                        raise RuntimeError(
+                            f"Facebook Reels start upload gagal ({start_resp.status_code}): {start_resp.text[:300]}"
+                        )
+                    start_body = start_resp.json()
+                    video_id = str(start_body.get("video_id") or "").strip()
+                    if not video_id:
+                        raise RuntimeError(
+                            f"Facebook Graph API tidak mengembalikan video_id: {start_resp.text[:250]}"
+                        )
+                    upload_url = (
+                        str(start_body.get("upload_url") or "").strip()
+                        or f"https://rupload.facebook.com/video-upload/v21.0/{video_id}"
+                    )
+
+                    # Step 2: Upload raw MP4 bytes to rupload.facebook.com
+                    up_resp = await client.post(
+                        upload_url,
+                        headers={
+                            "Authorization": f"OAuth {page_access_token}",
+                            "offset": "0",
+                            "file_size": str(video_size),
+                        },
+                        content=file_bytes,
+                    )
+                    if up_resp.status_code >= 400:
+                        raise RuntimeError(
+                            f"Facebook Reels rupload video gagal ({up_resp.status_code}): {up_resp.text[:300]}"
+                        )
+
+                    # Step 3: Finish & publish Facebook Reel (upload_phase=finish)
+                    description_text = (_format_post_body(post) or post.title or "KlipDesk Reel")[:2200]
+                    finish_resp = await client.post(
+                        f"{graph_base}/{page_id}/video_reels",
+                        json={
+                            "upload_phase": "finish",
+                            "video_id": video_id,
+                            "video_state": "PUBLISHED",
+                            "description": description_text,
+                            "access_token": page_access_token,
+                        },
+                    )
+                    if finish_resp.status_code >= 400:
+                        raise RuntimeError(
+                            f"Facebook Reels finish publish gagal ({finish_resp.status_code}): {finish_resp.text[:300]}"
+                        )
+                    finish_body = finish_resp.json()
+                    if isinstance(finish_body, dict) and finish_body.get("success") is False:
+                        raise RuntimeError(
+                            f"Facebook Reels finish mengembalikan success=false: {finish_resp.text[:300]}"
+                        )
+
+                post.status = "published"
+                post.publish_url = f"https://www.facebook.com/reel/{video_id}"
+                post.error = None
+                post.updated_at = _utc_now_iso()
+                return post
+            except Exception as exc:
+                post.status = "failed"
+                post.error = str(exc)
+                post.updated_at = _utc_now_iso()
+                return post
+
+    # 5. Generic Webhook integration (Zapier / Make / n8n / custom publisher)
     if webhook_url:
         return await _publish_via_webhook(
             post=post,
@@ -750,7 +914,7 @@ async def publish_scheduled_post(
             webhook_url=webhook_url,
         )
 
-    # 5. Neither OAuth token nor Webhook URL configured
+    # 6. Neither OAuth token nor Webhook URL configured
     post.status = "failed"
     post.error = _NO_CREDS_ERROR
     post.updated_at = _utc_now_iso()

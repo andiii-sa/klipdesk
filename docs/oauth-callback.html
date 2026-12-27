@@ -47,9 +47,13 @@
   <script>
     (function () {
       var params = new URLSearchParams(window.location.search);
-      var provider = params.get("provider") || "instagram";
-      if (!/^(youtube|tiktok|instagram)$/.test(provider)) {
-        provider = "instagram";
+      var explicitProvider = params.get("provider");
+      var stateVal = params.get("state") || "";
+      var provider = "instagram";
+      if (explicitProvider && /^(youtube|tiktok|instagram|facebook)$/.test(explicitProvider)) {
+        provider = explicitProvider;
+      } else if (stateVal.indexOf("fb_") === 0) {
+        provider = "facebook";
       }
       params.delete("provider");
       var query = params.toString();

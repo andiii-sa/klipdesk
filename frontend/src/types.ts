@@ -8,10 +8,10 @@ export type CameraShotMode = "single" | "split-2" | "split-3" | "grid-4" | "wide
 export type BrollSourceType = "ai_image" | "stock_video" | "upload";
 export type VoiceDenoiseMode = "off" | "light" | "studio";
 export type TranslateLang = "off" | "en" | "id" | "ms" | "ja" | "ko" | "es";
-export type PublishPlatform = "youtube_shorts" | "tiktok" | "instagram_reels";
+export type PublishPlatform = "youtube_shorts" | "tiktok" | "instagram_reels" | "facebook_reels";
 export type AspectRatio = "9:16" | "4:5" | "16:9" | "1:1";
 export type DubMixMode = "duck_original" | "replace";
-export type OAuthProvider = "youtube" | "tiktok" | "instagram";
+export type OAuthProvider = "youtube" | "tiktok" | "instagram" | "facebook";
 
 export type TikTokPrivacyLevel =
   | "PUBLIC_TO_EVERYONE"

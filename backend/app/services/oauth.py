@@ -17,7 +17,7 @@ import httpx
 from app import config
 from app.models import AppSettings, OAuthConnectionStatus, OAuthProvider
 
-SUPPORTED_PROVIDERS: tuple[OAuthProvider, ...] = ("youtube", "tiktok", "instagram")
+SUPPORTED_PROVIDERS: tuple[OAuthProvider, ...] = ("youtube", "tiktok", "instagram", "facebook")
 STATE_TTL_SECONDS = 600
 _REFRESH_BUFFER_SECONDS = 120
 
@@ -56,6 +56,18 @@ _PROVIDER_CONFIG: dict[str, dict[str, Any]] = {
         ],
         "scope_sep": ",",
     },
+    "facebook": {
+        "label": "Facebook",
+        "auth_url": "https://www.facebook.com/v21.0/dialog/oauth",
+        "token_url": "https://graph.facebook.com/v21.0/oauth/access_token",
+        "scopes": [
+            "pages_show_list",
+            "pages_read_engagement",
+            "pages_manage_posts",
+            "business_management",
+        ],
+        "scope_sep": ",",
+    },
 }
 
 _STATE_LOCK = threading.Lock()
@@ -82,7 +94,7 @@ def _get_client_credentials(provider: str, settings: AppSettings) -> tuple[str, 
         return (settings.youtube_client_id or "").strip(), (settings.youtube_client_secret or "").strip()
     if provider == "tiktok":
         return (settings.tiktok_client_key or "").strip(), (settings.tiktok_client_secret or "").strip()
-    if provider == "instagram":
+    if provider in ("instagram", "facebook"):
         return (settings.meta_app_id or "").strip(), (settings.meta_app_secret or "").strip()
     return "", ""
 
@@ -180,7 +192,7 @@ def create_auth_url(provider: str, settings: AppSettings, redirect_uri: str) -> 
         )
 
     client_id, _ = _get_client_credentials(prov, settings)
-    state = secrets.token_urlsafe(24)
+    state = f"fb_{secrets.token_urlsafe(24)}" if prov == "facebook" else secrets.token_urlsafe(24)
     code_verifier, code_challenge = _generate_pkce_pair(use_hex=(prov == "tiktok"))
     scope_str = cfg["scope_sep"].join(cfg["scopes"])
 
@@ -206,7 +218,7 @@ def create_auth_url(provider: str, settings: AppSettings, redirect_uri: str) -> 
             "code_challenge": code_challenge,
             "code_challenge_method": "S256",
         }
-    else:  # instagram (Meta Graph Login v21 uses client_secret + state without manual PKCE)
+    else:  # instagram & facebook (Meta Graph Login v21 uses client_secret + state without manual PKCE)
         params = {
             "client_id": client_id,
             "redirect_uri": redirect_uri,
@@ -274,6 +286,26 @@ async def _fetch_account_name(
                 name = str(resp.json().get("name") or "").strip()
                 if name:
                     return name
+        elif provider == "facebook":
+            pages_resp = await client.get(
+                "https://graph.facebook.com/v21.0/me/accounts",
+                params={"fields": "id,name", "access_token": access_token},
+            )
+            if pages_resp.status_code < 400:
+                pages = pages_resp.json().get("data") or []
+                for page in pages:
+                    if isinstance(page, dict):
+                        page_name = str(page.get("name") or "").strip()
+                        if page_name:
+                            return page_name
+            me_resp = await client.get(
+                "https://graph.facebook.com/v21.0/me",
+                params={"fields": "id,name", "access_token": access_token},
+            )
+            if me_resp.status_code < 400:
+                name = str(me_resp.json().get("name") or "").strip()
+                if name:
+                    return name
     except Exception:
         return ""
     return ""
@@ -337,7 +369,7 @@ async def exchange_code_for_token(
                 },
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
             )
-        else:  # instagram (Meta Graph v21)
+        else:  # instagram & facebook (Meta Graph v21)
             resp = await client.post(
                 cfg["token_url"],
                 data={

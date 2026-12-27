@@ -203,11 +203,11 @@ def test_oauth_one_click_pkce_flow_masking_xss_and_disconnect(
     isolated_env: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Initial status: 3 providers all disconnected
+    # Initial status: 4 providers all disconnected
     r_status0 = client.get("/api/oauth/status")
     assert r_status0.status_code == 200
     statuses0 = r_status0.json()
-    assert [s["provider"] for s in statuses0] == ["youtube", "tiktok", "instagram"]
+    assert [s["provider"] for s in statuses0] == ["youtube", "tiktok", "instagram", "facebook"]
     for item in statuses0:
         assert item["connected"] is False
         assert item["has_client_config"] is False
@@ -371,6 +371,7 @@ def test_oauth_one_click_pkce_flow_masking_xss_and_disconnect(
     assert by_provider1["youtube"]["has_client_config"] is True
     assert by_provider1["tiktok"]["connected"] is False
     assert by_provider1["instagram"]["connected"] is False
+    assert by_provider1["facebook"]["connected"] is False
 
     # Disconnect YouTube -> connected=False
     r_disc = client.post("/api/oauth/youtube/disconnect")
@@ -741,4 +742,270 @@ def test_tiktok_publish_respects_privacy_interaction_and_inbox_draft(
     assert "mode=inbox" in (res_inbox.publish_url or "")
     assert recorded_posts[0]["url"] == "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
     assert "post_info" not in recorded_posts[0]["json"]
+
+
+def test_facebook_oauth_start_state_prefix_and_callback_page_name(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Configure shared Meta App ID & Secret
+    r_put = client.put(
+        "/api/settings",
+        json={
+            "meta_app_id": "meta-app-id-888999",
+            "meta_app_secret": "meta-app-secret-xyz",
+        },
+    )
+    assert r_put.status_code == 200
+    assert r_put.json()["has_meta_app_secret"] is True
+
+    # Ensure both instagram and facebook reflect has_client_config=True
+    statuses = {s["provider"]: s for s in client.get("/api/oauth/status").json()}
+    assert statuses["instagram"]["has_client_config"] is True
+    assert statuses["facebook"]["has_client_config"] is True
+
+    # POST /api/oauth/facebook/start -> state prefixed with fb_ & HTTPS oauth-callback.html redirect_uri
+    monkeypatch.delenv("KLIPDESK_META_REDIRECT_URI", raising=False)
+    monkeypatch.delenv("KLIPDESK_INSTAGRAM_REDIRECT_URI", raising=False)
+    r_start = client.post("/api/oauth/facebook/start")
+    assert r_start.status_code == 200
+    start_body = r_start.json()
+    state = start_body["state"]
+    redirect_uri = start_body["redirect_uri"]
+    auth_url = start_body["auth_url"]
+
+    assert state.startswith("fb_")
+    assert redirect_uri.startswith("https://")
+    assert redirect_uri.endswith("/oauth-callback.html")
+
+    parsed = urlparse(auth_url)
+    query = parse_qs(parsed.query)
+    assert parsed.netloc == "www.facebook.com"
+    assert "/v21.0/dialog/oauth" in parsed.path
+    assert query["client_id"] == ["meta-app-id-888999"]
+    assert query["redirect_uri"] == [redirect_uri]
+    assert query["state"] == [state]
+    assert query["auth_type"] == ["rerequest"]
+    assert "code_challenge" not in query
+    scopes_returned = set(query["scope"][0].split(","))
+    assert {
+        "pages_show_list",
+        "pages_read_engagement",
+        "pages_manage_posts",
+        "business_management",
+    }.issubset(scopes_returned)
+
+    # Mock token exchange + /me/accounts Page name resolution
+    recorded_posts: list[dict[str, Any]] = []
+
+    class _FakeResponse:
+        def __init__(self, status_code: int, payload: dict[str, Any]) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self) -> dict[str, Any]:
+            return self._payload
+
+    class _FakeMetaClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _FakeMetaClient:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+        async def post(self, url: str, data: dict[str, Any] | None = None, headers: dict[str, Any] | None = None) -> _FakeResponse:
+            recorded_posts.append({"url": url, "data": data or {}})
+            return _FakeResponse(
+                200,
+                {
+                    "access_token": "EAA-mock-fb-user-token",
+                    "expires_in": 5184000,
+                },
+            )
+
+        async def get(self, url: str, params: dict[str, Any] | None = None, headers: dict[str, Any] | None = None) -> _FakeResponse:
+            if url.endswith("/me/accounts"):
+                return _FakeResponse(
+                    200,
+                    {"data": [{"id": "page_12345", "name": "KlipDesk Official Page"}]},
+                )
+            return _FakeResponse(200, {"id": "user_1", "name": "Fallback User"})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeMetaClient)
+    r_cb = client.get("/api/oauth/facebook/callback", params={"state": state, "code": "fbcode123"})
+    assert r_cb.status_code == 200
+    assert "Facebook Terhubung" in r_cb.text
+    assert "KlipDesk Official Page" in r_cb.text
+    assert len(recorded_posts) == 1
+    assert "code_verifier" not in recorded_posts[0]["data"]
+    assert recorded_posts[0]["data"]["redirect_uri"] == redirect_uri
+
+    statuses_after = {s["provider"]: s for s in client.get("/api/oauth/status").json()}
+    assert statuses_after["facebook"]["connected"] is True
+    assert statuses_after["facebook"]["account_name"] == "KlipDesk Official Page"
+
+
+def test_facebook_reels_publish_three_step_resumable_upload(
+    isolated_env: dict[str, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    oauth._write_tokens_file(
+        {
+            "facebook": {
+                "access_token": "EAA-fb-user-token-001",
+                "refresh_token": "",
+                "expires_at": None,
+                "account_name": "KlipDesk Page",
+                "scopes": ["pages_show_list", "pages_read_engagement", "pages_manage_posts", "business_management"],
+            }
+        }
+    )
+    video_path = write_synthetic_mp4(tmp_path / "fb_reel.mp4", duration_sec=0.5)
+    video_size = video_path.stat().st_size
+
+    recorded_calls: list[dict[str, Any]] = []
+
+    class _FakeResponse:
+        def __init__(self, status_code: int, payload: dict[str, Any]) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self) -> dict[str, Any]:
+            return self._payload
+
+    class _FakeFbClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _FakeFbClient:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+        async def get(self, url: str, params: dict[str, Any] | None = None, **kwargs: Any) -> _FakeResponse:
+            recorded_calls.append({"method": "GET", "url": url, "params": params or {}})
+            assert url == "https://graph.facebook.com/v21.0/me/accounts"
+            return _FakeResponse(
+                200,
+                {
+                    "data": [
+                        {
+                            "id": "9988776655",
+                            "name": "KlipDesk Official Page",
+                            "access_token": "EAA-page-access-token-777",
+                        }
+                    ]
+                },
+            )
+
+        async def post(
+            self,
+            url: str,
+            json: dict[str, Any] | None = None,
+            headers: dict[str, Any] | None = None,
+            content: bytes | None = None,
+            **kwargs: Any,
+        ) -> _FakeResponse:
+            recorded_calls.append(
+                {
+                    "method": "POST",
+                    "url": url,
+                    "json": json,
+                    "headers": headers or {},
+                    "content_len": len(content) if content is not None else 0,
+                }
+            )
+            if url == "https://graph.facebook.com/v21.0/9988776655/video_reels":
+                phase = (json or {}).get("upload_phase")
+                if phase == "start":
+                    return _FakeResponse(
+                        200,
+                        {
+                            "video_id": "123456789012345",
+                            "upload_url": "https://rupload.facebook.com/video-upload/v21.0/123456789012345",
+                        },
+                    )
+                if phase == "finish":
+                    return _FakeResponse(200, {"success": True})
+            if url == "https://rupload.facebook.com/video-upload/v21.0/123456789012345":
+                return _FakeResponse(200, {"success": True})
+            return _FakeResponse(404, {"error": "unexpected url"})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeFbClient)
+
+    fb_post = store.ScheduledPost(
+        id="fbreel01",
+        project_id="proj1",
+        clip_id="clip1",
+        platform="facebook_reels",
+        scheduled_at="2027-01-20T09:00:00Z",
+        title="Facebook Reel Demo",
+        caption="Tips editing video cepat",
+        hashtags=["#reels", "#klipdesk"],
+    )
+    res = asyncio.run(
+        publisher.publish_scheduled_post(fb_post, video_path, None, AppSettings())
+    )
+
+    assert res.status == "published"
+    assert res.publish_url == "https://www.facebook.com/reel/123456789012345"
+    assert res.error is None
+
+    # Verify all 4 HTTP calls: GET /me/accounts -> POST start -> POST rupload -> POST finish
+    assert len(recorded_calls) == 4
+    assert recorded_calls[0]["method"] == "GET"
+    assert recorded_calls[0]["params"]["access_token"] == "EAA-fb-user-token-001"
+
+    assert recorded_calls[1]["url"] == "https://graph.facebook.com/v21.0/9988776655/video_reels"
+    assert recorded_calls[1]["json"] == {
+        "upload_phase": "start",
+        "access_token": "EAA-page-access-token-777",
+    }
+
+    assert recorded_calls[2]["url"] == "https://rupload.facebook.com/video-upload/v21.0/123456789012345"
+    assert recorded_calls[2]["headers"]["Authorization"] == "OAuth EAA-page-access-token-777"
+    assert recorded_calls[2]["headers"]["offset"] == "0"
+    assert recorded_calls[2]["headers"]["file_size"] == str(video_size)
+    assert recorded_calls[2]["content_len"] == video_size
+
+    assert recorded_calls[3]["url"] == "https://graph.facebook.com/v21.0/9988776655/video_reels"
+    assert recorded_calls[3]["json"]["upload_phase"] == "finish"
+    assert recorded_calls[3]["json"]["video_id"] == "123456789012345"
+    assert recorded_calls[3]["json"]["video_state"] == "PUBLISHED"
+    assert recorded_calls[3]["json"]["access_token"] == "EAA-page-access-token-777"
+    assert "Tips editing video cepat" in recorded_calls[3]["json"]["description"]
+
+
+def test_metricool_csv_marks_facebook_reels_column() -> None:
+    import csv
+    import io
+
+    fb_post = store.ScheduledPost(
+        id="fbcsv01",
+        project_id="proj1",
+        clip_id="clip1",
+        platform="facebook_reels",
+        scheduled_at="2027-02-01T15:30:00Z",
+        title="FB Reel CSV",
+        caption="Halo Facebook Reels",
+        hashtags=["#fb", "#reels"],
+        status="scheduled",
+    )
+    csv_text = publisher.export_calendar_csv([fb_post], format_type="metricool")
+    rows = list(csv.DictReader(io.StringIO(csv_text)))
+    assert len(rows) == 1
+    assert rows[0]["Facebook"] == "true"
+    assert rows[0]["Instagram"] == "false"
+    assert rows[0]["TikTok"] == "false"
+    assert rows[0]["YouTube"] == "false"
+    assert rows[0]["Draft"] == "false"
+    assert "Halo Facebook Reels" in rows[0]["Text"]
+
 
