@@ -596,6 +596,33 @@ async def publish_scheduled_post(
                             break
 
                 if not ig_user_id:
+                    # Fallback: check pages owned/managed inside Meta Business Portfolios
+                    biz_resp = await client.get(
+                        f"{graph_base}/me/businesses",
+                        params={
+                            "fields": "id,name,owned_pages{id,name,instagram_business_account{id,username},connected_instagram_account{id,username}},client_pages{id,name,instagram_business_account{id,username},connected_instagram_account{id,username}}",
+                            "access_token": oauth_token,
+                        },
+                    )
+                    if biz_resp.status_code < 400:
+                        for biz in biz_resp.json().get("data") or []:
+                            if not isinstance(biz, dict):
+                                continue
+                            for key in ("owned_pages", "client_pages"):
+                                pages_list = (biz.get(key) or {}).get("data") or []
+                                for page in pages_list:
+                                    if not isinstance(page, dict):
+                                        continue
+                                    ig_obj = page.get("instagram_business_account") or page.get("connected_instagram_account")
+                                    if isinstance(ig_obj, dict) and ig_obj.get("id"):
+                                        ig_user_id = str(ig_obj["id"]).strip()
+                                        break
+                                if ig_user_id:
+                                    break
+                            if ig_user_id:
+                                break
+
+                if not ig_user_id:
                     if webhook_url:
                         return await _publish_via_webhook(
                             post=post,

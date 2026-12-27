@@ -51,6 +51,8 @@ _PROVIDER_CONFIG: dict[str, dict[str, Any]] = {
             "instagram_basic",
             "instagram_content_publish",
             "pages_show_list",
+            "pages_read_engagement",
+            "business_management",
         ],
         "scope_sep": ",",
     },
