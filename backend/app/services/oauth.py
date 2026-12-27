@@ -211,6 +211,7 @@ def create_auth_url(provider: str, settings: AppSettings, redirect_uri: str) -> 
             "response_type": "code",
             "scope": scope_str,
             "state": state,
+            "auth_type": "rerequest",
         }
 
     now_ts = time.time()

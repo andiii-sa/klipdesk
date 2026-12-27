@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 from datetime import datetime, timezone
@@ -555,23 +556,163 @@ async def publish_scheduled_post(
             post.updated_at = _utc_now_iso()
             return post
 
-    # 3. Instagram Reels via Meta OAuth + Webhook relay (Meta Graph API requires a public video_url)
+    # 3. Direct Instagram Reels Resumable Upload via Meta Graph API v21 (rupload.facebook.com)
     if post.platform == "instagram_reels" and oauth_token:
-        if webhook_url:
-            return await _publish_via_webhook(
-                post=post,
-                video_path=video_path,
-                cover_path=cover_path,
-                webhook_url=webhook_url,
-                extra_payload={
-                    "meta_access_token": oauth_token,
-                    "oauth_provider": "instagram",
-                },
-            )
-        post.status = "failed"
-        post.error = _INSTAGRAM_HOSTING_ERROR
-        post.updated_at = _utc_now_iso()
-        return post
+        if not video_path or not Path(video_path).is_file():
+            post.status = "failed"
+            post.error = f"File video render tidak ditemukan: {video_path}"
+            post.updated_at = _utc_now_iso()
+            return post
+
+        vpath = Path(video_path)
+        file_bytes = vpath.read_bytes()
+        video_size = len(file_bytes)
+        if video_size <= 0:
+            post.status = "failed"
+            post.error = f"File video render kosong: {video_path}"
+            post.updated_at = _utc_now_iso()
+            return post
+
+        graph_base = "https://graph.facebook.com/v21.0"
+        try:
+            async with httpx.AsyncClient(timeout=300.0) as client:
+                # Step 0: Resolve linked Instagram Business / Creator account ID from Facebook Pages
+                pages_resp = await client.get(
+                    f"{graph_base}/me/accounts",
+                    params={
+                        "fields": "id,name,instagram_business_account{id,username},connected_instagram_account{id,username}",
+                        "access_token": oauth_token,
+                    },
+                )
+                ig_user_id = ""
+                if pages_resp.status_code < 400:
+                    pages_data = pages_resp.json().get("data") or []
+                    for page in pages_data:
+                        if not isinstance(page, dict):
+                            continue
+                        ig_obj = page.get("instagram_business_account") or page.get("connected_instagram_account")
+                        if isinstance(ig_obj, dict) and ig_obj.get("id"):
+                            ig_user_id = str(ig_obj["id"]).strip()
+                            break
+
+                if not ig_user_id:
+                    if webhook_url:
+                        return await _publish_via_webhook(
+                            post=post,
+                            video_path=video_path,
+                            cover_path=cover_path,
+                            webhook_url=webhook_url,
+                            extra_payload={
+                                "meta_access_token": oauth_token,
+                                "oauth_provider": "instagram",
+                            },
+                        )
+                    raise RuntimeError(
+                        "Belum ada Facebook Page yang terhubung ke akun Instagram Professional (Creator/Business) pada izin login Meta Anda. "
+                        "Hubungkan akun Instagram ke Facebook Page di pengaturan Instagram, lalu Putuskan & Hubungkan 1-Klik ulang dan centang Facebook Page + akun Instagram saat dialog izin muncul."
+                    )
+
+                # Step 1: Create Resumable REELS container
+                caption_text = (_format_post_body(post) or post.title or "KlipDesk Reel")[:2200]
+                init_resp = await client.post(
+                    f"{graph_base}/{ig_user_id}/media",
+                    data={
+                        "access_token": oauth_token,
+                        "upload_type": "resumable",
+                        "media_type": "REELS",
+                        "caption": caption_text,
+                    },
+                )
+                if init_resp.status_code >= 400:
+                    raise RuntimeError(
+                        f"Instagram init container gagal ({init_resp.status_code}): {init_resp.text[:300]}"
+                    )
+                init_body = init_resp.json()
+                container_id = str(init_body.get("id") or "").strip()
+                rupload_uri = str(init_body.get("uri") or "").strip()
+                if not container_id or not rupload_uri:
+                    raise RuntimeError(
+                        f"Meta Graph API tidak mengembalikan container id / rupload uri: {init_resp.text[:250]}"
+                    )
+
+                # Step 2: Upload raw MP4 bytes directly to rupload.facebook.com (requires 'OAuth' header!)
+                up_resp = await client.post(
+                    rupload_uri,
+                    headers={
+                        "Authorization": f"OAuth {oauth_token}",
+                        "offset": "0",
+                        "file_size": str(video_size),
+                    },
+                    content=file_bytes,
+                )
+                if up_resp.status_code >= 400:
+                    raise RuntimeError(
+                        f"Instagram rupload video gagal ({up_resp.status_code}): {up_resp.text[:300]}"
+                    )
+
+                # Step 3: Poll container status until FINISHED
+                status_code_ig = "IN_PROGRESS"
+                for _ in range(30):
+                    st_resp = await client.get(
+                        f"{graph_base}/{container_id}",
+                        params={
+                            "fields": "status_code,status",
+                            "access_token": oauth_token,
+                        },
+                    )
+                    if st_resp.status_code < 400:
+                        st_body = st_resp.json()
+                        status_code_ig = str(st_body.get("status_code") or "").upper()
+                        if status_code_ig in ("FINISHED", "PUBLISHED"):
+                            break
+                        if status_code_ig in ("ERROR", "EXPIRED"):
+                            raise RuntimeError(
+                                f"Pemrosesan video Instagram gagal ({status_code_ig}): {st_body.get('status') or st_resp.text[:240]}"
+                            )
+                    await asyncio.sleep(3)
+                else:
+                    raise RuntimeError(
+                        f"Pemrosesan video Instagram melebihi batas tunggu (status terakhir: {status_code_ig})."
+                    )
+
+                # Step 4: Publish processed Reels container
+                pub_resp = await client.post(
+                    f"{graph_base}/{ig_user_id}/media_publish",
+                    data={
+                        "creation_id": container_id,
+                        "access_token": oauth_token,
+                    },
+                )
+                if pub_resp.status_code >= 400:
+                    raise RuntimeError(
+                        f"Instagram media_publish gagal ({pub_resp.status_code}): {pub_resp.text[:300]}"
+                    )
+                media_id = str(pub_resp.json().get("id") or "").strip()
+
+                permalink = "https://www.instagram.com/"
+                if media_id:
+                    try:
+                        perm_resp = await client.get(
+                            f"{graph_base}/{media_id}",
+                            params={"fields": "permalink", "access_token": oauth_token},
+                        )
+                        if perm_resp.status_code < 400:
+                            found_link = str(perm_resp.json().get("permalink") or "").strip()
+                            if found_link:
+                                permalink = found_link
+                    except Exception:
+                        pass
+
+            post.status = "published"
+            post.publish_url = permalink
+            post.error = None
+            post.updated_at = _utc_now_iso()
+            return post
+        except Exception as exc:
+            post.status = "failed"
+            post.error = str(exc)
+            post.updated_at = _utc_now_iso()
+            return post
 
     # 4. Generic Webhook integration (Zapier / Make / n8n / custom publisher)
     if webhook_url:
