@@ -24,6 +24,8 @@ import type {
   StitchSegment,
   StorageCleanupResult,
   StorageStats,
+  TikTokCreatorInfo,
+  TikTokPrivacyLevel,
   TranscriptSegment,
   TranslateLang,
   WatermarkConfig,
@@ -164,6 +166,11 @@ export interface CreateScheduledPostInput {
   title?: string;
   caption?: string;
   hashtags?: string[];
+  tiktok_privacy_level?: TikTokPrivacyLevel;
+  tiktok_allow_comment?: boolean;
+  tiktok_allow_duet?: boolean;
+  tiktok_allow_stitch?: boolean;
+  tiktok_music_consent?: boolean;
 }
 
 export interface UpdateScheduledPostInput {
@@ -173,6 +180,20 @@ export interface UpdateScheduledPostInput {
   caption?: string;
   hashtags?: string[];
   status?: ScheduledPost["status"];
+  tiktok_privacy_level?: TikTokPrivacyLevel;
+  tiktok_allow_comment?: boolean;
+  tiktok_allow_duet?: boolean;
+  tiktok_allow_stitch?: boolean;
+  tiktok_music_consent?: boolean;
+}
+
+export interface RefreshTikTokPublishStatusResponse {
+  post: ScheduledPost;
+  tiktok_status: {
+    publish_id: string;
+    status: string;
+    fail_reason?: string | null;
+  };
 }
 
 function unwrapArray<T>(raw: unknown, keys: string[]): T[] {
@@ -734,6 +755,12 @@ export const api = {
       method: "POST",
     }),
 
+  refreshTikTokPublishStatus: (postId: string) =>
+    request<RefreshTikTokPublishStatusResponse>(
+      `/api/calendar/${encodeURIComponent(postId)}/tiktok-status`,
+      { method: "POST" },
+    ),
+
   getCalendarCsvExportUrl: (format: "buffer" | "metricool") =>
     `${apiOrigin()}/api/calendar/export-csv?format=${encodeURIComponent(format)}`,
 
@@ -836,6 +863,8 @@ export const api = {
       `/api/oauth/${encodeURIComponent(provider)}/disconnect`,
       { method: "POST" },
     ),
+
+  getTikTokCreatorInfo: () => request<TikTokCreatorInfo>("/api/oauth/tiktok/creator-info"),
 };
 
 export const detectFillers = api.detectFillers;
@@ -859,6 +888,7 @@ export const createScheduledPost = api.createScheduledPost;
 export const updateScheduledPost = api.updateScheduledPost;
 export const deleteScheduledPost = api.deleteScheduledPost;
 export const publishScheduledPostNow = api.publishScheduledPostNow;
+export const refreshTikTokPublishStatus = api.refreshTikTokPublishStatus;
 export const getCalendarCsvExportUrl = api.getCalendarCsvExportUrl;
 export const renderMultiRatio = api.renderMultiRatio;
 export const getMultiRatioVideoUrl = api.getMultiRatioVideoUrl;
@@ -874,6 +904,7 @@ export const deleteBumper = api.deleteBumper;
 export const getOAuthStatus = api.getOAuthStatus;
 export const startOAuth = api.startOAuth;
 export const disconnectOAuth = api.disconnectOAuth;
+export const getTikTokCreatorInfo = api.getTikTokCreatorInfo;
 
 export function formatTimecode(sec: number): string {
   const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);

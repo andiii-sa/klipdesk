@@ -13,6 +13,26 @@ export type AspectRatio = "9:16" | "4:5" | "16:9" | "1:1";
 export type DubMixMode = "duck_original" | "replace";
 export type OAuthProvider = "youtube" | "tiktok" | "instagram";
 
+export type TikTokPrivacyLevel =
+  | "PUBLIC_TO_EVERYONE"
+  | "MUTUAL_FOLLOW_FRIENDS"
+  | "FOLLOWER_OF_CREATOR"
+  | "SELF_ONLY"
+  | "INBOX_DRAFT";
+
+export interface TikTokCreatorInfo {
+  connected: boolean;
+  creator_username: string;
+  creator_nickname: string;
+  creator_avatar_url: string;
+  privacy_level_options: string[];
+  comment_disabled: boolean;
+  duet_disabled: boolean;
+  stitch_disabled: boolean;
+  max_video_post_duration_sec: number;
+  error?: string | null;
+}
+
 export interface OAuthConnectionStatus {
   provider: OAuthProvider;
   connected: boolean;
@@ -162,6 +182,13 @@ export interface ScheduledPost {
   status: "draft" | "scheduled" | "published" | "failed";
   publish_url?: string | null;
   error?: string | null;
+  tiktok_privacy_level?: TikTokPrivacyLevel;
+  tiktok_allow_comment?: boolean;
+  tiktok_allow_duet?: boolean;
+  tiktok_allow_stitch?: boolean;
+  tiktok_music_consent?: boolean;
+  tiktok_publish_id?: string | null;
+  tiktok_publish_status?: string | null;
   created_at?: string;
   updated_at?: string;
 }

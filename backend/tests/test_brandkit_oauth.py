@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 from pathlib import Path
@@ -11,8 +12,9 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import ImageFont
 
-from app import config
-from app.services import oauth
+from app import config, store
+from app.models import AppSettings, Project
+from app.services import oauth, publisher
 from conftest import write_synthetic_mp4
 
 
@@ -380,3 +382,363 @@ def test_oauth_one_click_pkce_flow_masking_xss_and_disconnect(
     by_provider2 = {s["provider"]: s for s in r_status2.json()}
     assert by_provider2["youtube"]["connected"] is False
     assert by_provider2["youtube"]["account_name"] == ""
+
+
+def test_tiktok_creator_info_disconnected_connected_and_error_fallback(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Disconnected TikTok account
+    r_disc = client.get("/api/oauth/tiktok/creator-info")
+    assert r_disc.status_code == 200
+    body_disc = r_disc.json()
+    assert body_disc["connected"] is False
+    assert body_disc["error"] == "Akun TikTok belum terhubung."
+    assert body_disc["privacy_level_options"] == []
+
+    # Persist a mock TikTok OAuth token in isolated oauth_tokens.json
+    oauth._write_tokens_file(
+        {
+            "tiktok": {
+                "access_token": "tt-mock-access-token-xyz",
+                "refresh_token": "tt-mock-refresh",
+                "expires_at": None,
+                "account_name": "KlipDesk Studio ID",
+                "scopes": ["user.info.basic", "video.upload", "video.publish"],
+            }
+        }
+    )
+
+    class _FakeResponse:
+        def __init__(self, status_code: int, payload: dict[str, Any]) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self) -> dict[str, Any]:
+            return self._payload
+
+    # 2. Connected & TikTok creator_info/query succeeds
+    captured: list[dict[str, Any]] = []
+
+    class _FakeSuccessClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _FakeSuccessClient:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+        async def post(self, url: str, headers: dict[str, Any] | None = None, **kwargs: Any) -> _FakeResponse:
+            captured.append({"url": url, "headers": headers or {}})
+            return _FakeResponse(
+                200,
+                {
+                    "data": {
+                        "creator_username": "klipdesk_official",
+                        "creator_nickname": "KlipDesk Official",
+                        "creator_avatar_url": "https://cdn.example.com/avatar.jpg",
+                        "privacy_level_options": [
+                            "PUBLIC_TO_EVERYONE",
+                            "MUTUAL_FOLLOW_FRIENDS",
+                            "SELF_ONLY",
+                        ],
+                        "comment_disabled": False,
+                        "duet_disabled": True,
+                        "stitch_disabled": False,
+                        "max_video_post_duration_sec": 300,
+                    },
+                    "error": {"code": "ok", "message": ""},
+                },
+            )
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeSuccessClient)
+    r_ok = client.get("/api/oauth/tiktok/creator-info")
+    assert r_ok.status_code == 200
+    body_ok = r_ok.json()
+    assert body_ok["connected"] is True
+    assert body_ok["creator_username"] == "klipdesk_official"
+    assert body_ok["creator_nickname"] == "KlipDesk Official"
+    assert body_ok["creator_avatar_url"] == "https://cdn.example.com/avatar.jpg"
+    assert body_ok["privacy_level_options"] == [
+        "PUBLIC_TO_EVERYONE",
+        "MUTUAL_FOLLOW_FRIENDS",
+        "SELF_ONLY",
+    ]
+    assert body_ok["comment_disabled"] is False
+    assert body_ok["duet_disabled"] is True
+    assert body_ok["stitch_disabled"] is False
+    assert body_ok["max_video_post_duration_sec"] == 300
+    assert body_ok["error"] is None
+    assert len(captured) == 1
+    assert captured[0]["url"] == "https://open.tiktokapis.com/v2/post/publish/creator_info/query/"
+    assert captured[0]["headers"].get("Authorization") == "Bearer tt-mock-access-token-xyz"
+
+    # 3. Connected but TikTok API returns non-fatal error -> fallback options & nickname
+    class _FakeErrorClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _FakeErrorClient:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+        async def post(self, url: str, headers: dict[str, Any] | None = None, **kwargs: Any) -> _FakeResponse:
+            return _FakeResponse(
+                403,
+                {"error": {"code": "scope_not_authorized", "message": "Missing video.publish scope"}},
+            )
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeErrorClient)
+    r_err = client.get("/api/oauth/tiktok/creator-info")
+    assert r_err.status_code == 200
+    body_err = r_err.json()
+    assert body_err["connected"] is True
+    assert body_err["creator_nickname"] == "KlipDesk Studio ID"
+    assert body_err["privacy_level_options"] == ["SELF_ONLY", "INBOX_DRAFT"]
+    assert body_err["error"]
+
+
+def test_calendar_tiktok_privacy_controls_and_live_status_fetch(
+    client: TestClient,
+    sample_project: Project,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clip_id = sample_project.clips[0].id
+
+    # 1. Create post with omitted TikTok fields -> safe TikTok Sharing Guidelines defaults (all False, SELF_ONLY)
+    r_default = client.post(
+        "/api/calendar",
+        json={
+            "project_id": sample_project.id,
+            "clip_id": clip_id,
+            "platform": "tiktok",
+            "scheduled_at": "2027-01-10T10:00:00Z",
+        },
+    )
+    assert r_default.status_code == 200
+    default_post = r_default.json()
+    assert default_post["tiktok_privacy_level"] == "SELF_ONLY"
+    assert default_post["tiktok_allow_comment"] is False
+    assert default_post["tiktok_allow_duet"] is False
+    assert default_post["tiktok_allow_stitch"] is False
+    assert default_post["tiktok_music_consent"] is False
+    assert default_post["tiktok_publish_id"] is None
+    assert default_post["tiktok_publish_status"] is None
+
+    # 2. Create post with explicit TikTok Direct Post controls
+    r_create = client.post(
+        "/api/calendar",
+        json={
+            "project_id": sample_project.id,
+            "clip_id": clip_id,
+            "platform": "tiktok",
+            "scheduled_at": "2027-01-12T14:30:00Z",
+            "title": "Demo Audit TikTok Direct Post",
+            "caption": "Konten bisnis harian",
+            "hashtags": ["#bisnis", "#klipdesk"],
+            "tiktok_privacy_level": "PUBLIC_TO_EVERYONE",
+            "tiktok_allow_comment": True,
+            "tiktok_allow_duet": False,
+            "tiktok_allow_stitch": True,
+            "tiktok_music_consent": True,
+        },
+    )
+    assert r_create.status_code == 200
+    created = r_create.json()
+    post_id = created["id"]
+    assert created["tiktok_privacy_level"] == "PUBLIC_TO_EVERYONE"
+    assert created["tiktok_allow_comment"] is True
+    assert created["tiktok_allow_duet"] is False
+    assert created["tiktok_allow_stitch"] is True
+    assert created["tiktok_music_consent"] is True
+
+    # 3. PATCH TikTok privacy & interaction toggles (both True->False and False->True)
+    r_patch = client.patch(
+        f"/api/calendar/{post_id}",
+        json={
+            "tiktok_privacy_level": "INBOX_DRAFT",
+            "tiktok_allow_comment": False,
+            "tiktok_allow_duet": True,
+            "tiktok_allow_stitch": False,
+            "tiktok_music_consent": True,
+        },
+    )
+    assert r_patch.status_code == 200
+    patched = r_patch.json()
+    assert patched["tiktok_privacy_level"] == "INBOX_DRAFT"
+    assert patched["tiktok_allow_comment"] is False
+    assert patched["tiktok_allow_duet"] is True
+    assert patched["tiktok_allow_stitch"] is False
+    assert patched["tiktok_music_consent"] is True
+
+    # Persisted on GET /api/calendar
+    r_list = client.get("/api/calendar")
+    assert r_list.status_code == 200
+    matched = [p for p in r_list.json() if p["id"] == post_id]
+    assert len(matched) == 1
+    assert matched[0]["tiktok_privacy_level"] == "INBOX_DRAFT"
+    assert matched[0]["tiktok_allow_duet"] is True
+    assert matched[0]["tiktok_allow_comment"] is False
+
+    # 4. POST /api/calendar/{id}/tiktok-status -> 404 for unknown ID, 400 when not yet published
+    assert client.post("/api/calendar/nonexistent999/tiktok-status").status_code == 404
+    r_no_pub = client.post(f"/api/calendar/{post_id}/tiktok-status")
+    assert r_no_pub.status_code == 400
+
+    # Assign tiktok_publish_id directly in store and mock fetch_tiktok_publish_status
+    stored_post = store.get_scheduled_post(post_id)
+    assert stored_post is not None
+    stored_post.tiktok_publish_id = "v_pub_file~v2-123456789"
+    stored_post.tiktok_publish_status = "PROCESSING_UPLOAD"
+    store.save_scheduled_post(stored_post)
+
+    async def _mock_fetch_status(publish_id: str, settings: AppSettings) -> dict[str, Any]:
+        assert publish_id == "v_pub_file~v2-123456789"
+        return {
+            "publish_id": publish_id,
+            "status": "PUBLISH_COMPLETE",
+            "fail_reason": None,
+            "publicly_available_post_id": ["7412345678901234567"],
+        }
+
+    monkeypatch.setattr(publisher, "fetch_tiktok_publish_status", _mock_fetch_status)
+
+    r_status = client.post(f"/api/calendar/{post_id}/tiktok-status")
+    assert r_status.status_code == 200
+    status_body = r_status.json()
+    assert status_body["tiktok_status"]["publish_id"] == "v_pub_file~v2-123456789"
+    assert status_body["tiktok_status"]["status"] == "PUBLISH_COMPLETE"
+    assert status_body["tiktok_status"]["publicly_available_post_id"] == ["7412345678901234567"]
+    assert status_body["post"]["id"] == post_id
+    assert status_body["post"]["tiktok_publish_status"] == "PUBLISH_COMPLETE"
+
+    # Verify DB persisted the refreshed status
+    refreshed = store.get_scheduled_post(post_id)
+    assert refreshed is not None
+    assert refreshed.tiktok_publish_status == "PUBLISH_COMPLETE"
+
+
+def test_tiktok_publish_respects_privacy_interaction_and_inbox_draft(
+    isolated_env: dict[str, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    oauth._write_tokens_file(
+        {
+            "tiktok": {
+                "access_token": "tt-publish-token-abc",
+                "refresh_token": "",
+                "expires_at": None,
+                "account_name": "KlipDesk Creator",
+                "scopes": ["video.upload", "video.publish"],
+            }
+        }
+    )
+    video_path = write_synthetic_mp4(tmp_path / "tiktok_clip.mp4", duration_sec=0.5)
+
+    recorded_posts: list[dict[str, Any]] = []
+
+    class _FakeResponse:
+        def __init__(self, status_code: int, payload: dict[str, Any]) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self) -> dict[str, Any]:
+            return self._payload
+
+    class _FakePublishClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _FakePublishClient:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+        async def post(self, url: str, headers: dict[str, Any] | None = None, json: dict[str, Any] | None = None, **kwargs: Any) -> _FakeResponse:
+            recorded_posts.append({"url": url, "headers": headers or {}, "json": json or {}})
+            if url.endswith("/status/fetch/"):
+                return _FakeResponse(
+                    200,
+                    {
+                        "data": {
+                            "status": "PUBLISH_COMPLETE",
+                            "publicaly_available_post_id": ["79999999999"],
+                        },
+                        "error": {"code": "ok"},
+                    },
+                )
+            return _FakeResponse(
+                200,
+                {
+                    "data": {
+                        "publish_id": "v_pub_file~direct_001",
+                        "upload_url": "https://open-upload.tiktokapis.com/upload/mock",
+                    },
+                    "error": {"code": "ok"},
+                },
+            )
+
+        async def put(self, url: str, headers: dict[str, Any] | None = None, content: bytes = b"") -> _FakeResponse:
+            assert url == "https://open-upload.tiktokapis.com/upload/mock"
+            assert len(content) > 0
+            return _FakeResponse(201, {})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakePublishClient)
+
+    # Case A: Direct Post with privacy & interaction controls
+    direct_post = store.ScheduledPost(
+        id="ttdirect01",
+        project_id="proj1",
+        clip_id="clip1",
+        platform="tiktok",
+        scheduled_at="2027-01-15T12:00:00Z",
+        title="Direct Post Test",
+        tiktok_privacy_level="FOLLOWER_OF_CREATOR",
+        tiktok_allow_comment=True,
+        tiktok_allow_duet=False,
+        tiktok_allow_stitch=True,
+        tiktok_music_consent=True,
+    )
+    res_direct = asyncio.run(
+        publisher.publish_scheduled_post(direct_post, video_path, None, AppSettings())
+    )
+    assert res_direct.status == "published"
+    assert res_direct.tiktok_publish_id == "v_pub_file~direct_001"
+    assert res_direct.tiktok_publish_status == "PUBLISH_COMPLETE"
+    assert "mode=direct" in (res_direct.publish_url or "")
+    init_call = recorded_posts[0]
+    assert init_call["url"] == "https://open.tiktokapis.com/v2/post/publish/video/init/"
+    assert init_call["json"]["post_info"]["privacy_level"] == "FOLLOWER_OF_CREATOR"
+    assert init_call["json"]["post_info"]["disable_comment"] is False
+    assert init_call["json"]["post_info"]["disable_duet"] is True
+    assert init_call["json"]["post_info"]["disable_stitch"] is False
+
+    # Case B: INBOX_DRAFT bypasses direct init and calls inbox/video/init directly
+    recorded_posts.clear()
+    inbox_post = store.ScheduledPost(
+        id="ttinbox01",
+        project_id="proj1",
+        clip_id="clip1",
+        platform="tiktok",
+        scheduled_at="2027-01-16T12:00:00Z",
+        title="Inbox Draft Test",
+        tiktok_privacy_level="INBOX_DRAFT",
+    )
+    res_inbox = asyncio.run(
+        publisher.publish_scheduled_post(inbox_post, video_path, None, AppSettings())
+    )
+    assert res_inbox.status == "published"
+    assert res_inbox.tiktok_publish_id == "v_pub_file~direct_001"
+    assert res_inbox.tiktok_publish_status == "PUBLISH_COMPLETE"
+    assert "mode=inbox" in (res_inbox.publish_url or "")
+    assert recorded_posts[0]["url"] == "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
+    assert "post_info" not in recorded_posts[0]["json"]
+

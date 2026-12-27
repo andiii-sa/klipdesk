@@ -124,6 +124,28 @@ class RepurposeKit(BaseModel):
     newsletter_draft: str = ""
 
 
+TikTokPrivacyLevel = Literal[
+    "PUBLIC_TO_EVERYONE",
+    "MUTUAL_FOLLOW_FRIENDS",
+    "FOLLOWER_OF_CREATOR",
+    "SELF_ONLY",
+    "INBOX_DRAFT",
+]
+
+
+class TikTokCreatorInfo(BaseModel):
+    connected: bool = False
+    creator_username: str = ""
+    creator_nickname: str = ""
+    creator_avatar_url: str = ""
+    privacy_level_options: list[str] = Field(default_factory=list)
+    comment_disabled: bool = False
+    duet_disabled: bool = False
+    stitch_disabled: bool = False
+    max_video_post_duration_sec: int = 600
+    error: Optional[str] = None
+
+
 class ScheduledPost(BaseModel):
     id: str
     project_id: str
@@ -136,6 +158,13 @@ class ScheduledPost(BaseModel):
     status: Literal["draft", "scheduled", "published", "failed"] = "scheduled"
     publish_url: Optional[str] = None
     error: Optional[str] = None
+    tiktok_privacy_level: TikTokPrivacyLevel = "SELF_ONLY"
+    tiktok_allow_comment: bool = False
+    tiktok_allow_duet: bool = False
+    tiktok_allow_stitch: bool = False
+    tiktok_music_consent: bool = False
+    tiktok_publish_id: Optional[str] = None
+    tiktok_publish_status: Optional[str] = None
     created_at: str = ""
     updated_at: str = ""
 
@@ -546,6 +575,11 @@ class CreateScheduledPostRequest(BaseModel):
     title: str = ""
     caption: str = ""
     hashtags: list[str] = Field(default_factory=list)
+    tiktok_privacy_level: TikTokPrivacyLevel = "SELF_ONLY"
+    tiktok_allow_comment: bool = False
+    tiktok_allow_duet: bool = False
+    tiktok_allow_stitch: bool = False
+    tiktok_music_consent: bool = False
 
 
 class UpdateScheduledPostRequest(BaseModel):
@@ -555,6 +589,11 @@ class UpdateScheduledPostRequest(BaseModel):
     caption: Optional[str] = None
     hashtags: Optional[list[str]] = None
     status: Optional[Literal["draft", "scheduled", "published", "failed"]] = None
+    tiktok_privacy_level: Optional[TikTokPrivacyLevel] = None
+    tiktok_allow_comment: Optional[bool] = None
+    tiktok_allow_duet: Optional[bool] = None
+    tiktok_allow_stitch: Optional[bool] = None
+    tiktok_music_consent: Optional[bool] = None
 
 
 class EnqueueBatchJobsRequest(BaseModel):

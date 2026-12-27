@@ -64,6 +64,7 @@ from app.models import (
     SettingsUpdate,
     StitchClipRequest,
     StitchSegment,
+    TikTokCreatorInfo,
     TranscriptSegment,
     TranslateClipRequest,
     UpdateScheduledPostRequest,
@@ -87,7 +88,7 @@ from app.pipeline import (
     run_render_multi_ratio,
     spawn_background_task,
 )
-from app.services import archive, dubbing, oauth, text_edit
+from app.services import archive, dubbing, oauth, publisher, text_edit
 from app.services.autopilot import autopilot_manager
 from app.services.llm import (
     generate_clip_social_copy,
@@ -1976,6 +1977,11 @@ def create_calendar_post_endpoint(req: CreateScheduledPostRequest):
         caption=caption,
         hashtags=hashtags,
         status="scheduled",
+        tiktok_privacy_level=req.tiktok_privacy_level,
+        tiktok_allow_comment=req.tiktok_allow_comment,
+        tiktok_allow_duet=req.tiktok_allow_duet,
+        tiktok_allow_stitch=req.tiktok_allow_stitch,
+        tiktok_music_consent=req.tiktok_music_consent,
         created_at=now,
         updated_at=now,
     )
@@ -2045,6 +2051,37 @@ async def publish_calendar_post_endpoint(post_id: str):
     saved = save_scheduled_post(updated)
     events.publish("calendar_updated", {"post_id": saved.id, "action": "published", "status": saved.status})
     return saved
+
+
+@app.post("/api/calendar/{post_id}/tiktok-status")
+async def fetch_calendar_post_tiktok_status_endpoint(post_id: str):
+    post = get_scheduled_post(post_id)
+    if not post:
+        raise HTTPException(status_code=404, detail="Jadwal post tidak ditemukan.")
+    if not post.tiktok_publish_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Jadwal post ini belum memiliki TikTok publish_id (belum dipublish ke TikTok).",
+        )
+    try:
+        status_info = await publisher.fetch_tiktok_publish_status(
+            post.tiktok_publish_id,
+            load_settings(),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    post.tiktok_publish_status = status_info["status"]
+    saved = save_scheduled_post(post)
+    events.publish(
+        "calendar_updated",
+        {
+            "post_id": saved.id,
+            "action": "tiktok_status",
+            "tiktok_publish_status": saved.tiktok_publish_status,
+        },
+    )
+    return {"post": saved.model_dump(), "tiktok_status": status_info}
 
 
 @app.post("/api/watermarks/upload")
@@ -2381,6 +2418,11 @@ def delete_bumper_endpoint(filename: str):
 @app.get("/api/oauth/status", response_model=list[OAuthConnectionStatus])
 def oauth_status_endpoint():
     return oauth.get_oauth_statuses(load_settings())
+
+
+@app.get("/api/oauth/tiktok/creator-info", response_model=TikTokCreatorInfo)
+async def oauth_tiktok_creator_info_endpoint():
+    return await publisher.fetch_tiktok_creator_info(load_settings())
 
 
 @app.post("/api/oauth/{provider}/start")

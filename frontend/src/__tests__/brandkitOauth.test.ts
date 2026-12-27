@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  createScheduledPost,
   deleteBumper,
   deleteFont,
   disconnectOAuth,
   getBumperUrl,
   getFontUrl,
   getOAuthStatus,
+  getTikTokCreatorInfo,
   listBumpers,
   listFonts,
+  refreshTikTokPublishStatus,
   startOAuth,
   uploadBumper,
   uploadFont,
@@ -303,5 +306,123 @@ describe("Brand Kit Fonts, Bumpers, and 1-Click OAuth HTTP contracts", () => {
     // 3. Real Response with empty body falls back cleanly to HTTP 400
     fetchMock.mockResolvedValueOnce(new Response("", { status: 400 }));
     await expect(disconnectOAuth("tiktok")).rejects.toThrow("HTTP 400");
+  });
+
+  it("getTikTokCreatorInfo fetches GET /api/oauth/tiktok/creator-info", async () => {
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse({
+        connected: true,
+        creator_username: "klipdesk_sandbox",
+        creator_nickname: "KlipDesk Creator",
+        creator_avatar_url: "https://example.com/avatar.jpg",
+        privacy_level_options: ["SELF_ONLY", "MUTUAL_FOLLOW_FRIENDS"],
+        comment_disabled: false,
+        duet_disabled: true,
+        stitch_disabled: false,
+        max_video_post_duration_sec: 600,
+        error: null,
+      }),
+    );
+
+    const info = await getTikTokCreatorInfo();
+    expect(info.connected).toBe(true);
+    expect(info.creator_username).toBe("klipdesk_sandbox");
+    expect(info.creator_nickname).toBe("KlipDesk Creator");
+    expect(info.privacy_level_options).toEqual(["SELF_ONLY", "MUTUAL_FOLLOW_FRIENDS"]);
+    expect(info.duet_disabled).toBe(true);
+    expect(info.max_video_post_duration_sec).toBe(600);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/oauth/tiktok/creator-info");
+    expect(init).toBeUndefined();
+  });
+
+  it("refreshTikTokPublishStatus posts to /api/calendar/{postId}/tiktok-status", async () => {
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse({
+        post: {
+          id: "post #1",
+          project_id: "proj_1",
+          clip_id: "clip_1",
+          platform: "tiktok",
+          scheduled_at: "2026-12-28T10:00:00Z",
+          title: "Clip TikTok Audit",
+          caption: "Caption audit",
+          hashtags: ["#klipdesk"],
+          status: "published",
+          tiktok_privacy_level: "SELF_ONLY",
+          tiktok_allow_comment: true,
+          tiktok_allow_duet: false,
+          tiktok_allow_stitch: false,
+          tiktok_music_consent: true,
+          tiktok_publish_id: "v_pub_file~v2-12345",
+          tiktok_publish_status: "PUBLISH_COMPLETE",
+        },
+        tiktok_status: {
+          publish_id: "v_pub_file~v2-12345",
+          status: "PUBLISH_COMPLETE",
+          fail_reason: null,
+        },
+      }),
+    );
+
+    const result = await refreshTikTokPublishStatus("post #1");
+    expect(result.post.id).toBe("post #1");
+    expect(result.post.tiktok_publish_status).toBe("PUBLISH_COMPLETE");
+    expect(result.tiktok_status.publish_id).toBe("v_pub_file~v2-12345");
+    expect(result.tiktok_status.status).toBe("PUBLISH_COMPLETE");
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/calendar/post%20%231/tiktok-status");
+    expect(init?.method).toBe("POST");
+  });
+
+  it("createScheduledPost forwards TikTok Direct Post compliance fields", async () => {
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse({
+        id: "post_tt_1",
+        project_id: "proj_1",
+        clip_id: "clip_1",
+        platform: "tiktok",
+        scheduled_at: "2026-12-28T10:00:00Z",
+        title: "TikTok Compliance Test",
+        caption: "Demo Direct Post",
+        hashtags: ["#tiktok"],
+        status: "scheduled",
+        tiktok_privacy_level: "INBOX_DRAFT",
+        tiktok_allow_comment: true,
+        tiktok_allow_duet: false,
+        tiktok_allow_stitch: true,
+        tiktok_music_consent: true,
+      }),
+    );
+
+    const created = await createScheduledPost({
+      project_id: "proj_1",
+      clip_id: "clip_1",
+      platform: "tiktok",
+      scheduled_at: "2026-12-28T10:00:00Z",
+      title: "TikTok Compliance Test",
+      caption: "Demo Direct Post",
+      hashtags: ["#tiktok"],
+      tiktok_privacy_level: "INBOX_DRAFT",
+      tiktok_allow_comment: true,
+      tiktok_allow_duet: false,
+      tiktok_allow_stitch: true,
+      tiktok_music_consent: true,
+    });
+
+    expect(created.tiktok_privacy_level).toBe("INBOX_DRAFT");
+    expect(created.tiktok_music_consent).toBe(true);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/calendar");
+    expect(init?.method).toBe("POST");
+    const parsedBody = JSON.parse(String(init?.body));
+    expect(parsedBody.tiktok_privacy_level).toBe("INBOX_DRAFT");
+    expect(parsedBody.tiktok_allow_comment).toBe(true);
+    expect(parsedBody.tiktok_allow_duet).toBe(false);
+    expect(parsedBody.tiktok_allow_stitch).toBe(true);
+    expect(parsedBody.tiktok_music_consent).toBe(true);
   });
 });

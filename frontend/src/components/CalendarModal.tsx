@@ -7,6 +7,8 @@ import type {
   Project,
   PublishPlatform,
   ScheduledPost,
+  TikTokCreatorInfo,
+  TikTokPrivacyLevel,
 } from "../types";
 
 export interface CalendarModalProps {
@@ -36,6 +38,49 @@ const STATUS_LABELS: Record<ScheduledPost["status"], string> = {
   published: "Terpublikasi",
   failed: "Gagal",
 };
+
+const ALL_TIKTOK_PRIVACY_LEVELS: TikTokPrivacyLevel[] = [
+  "SELF_ONLY",
+  "INBOX_DRAFT",
+  "PUBLIC_TO_EVERYONE",
+  "MUTUAL_FOLLOW_FRIENDS",
+  "FOLLOWER_OF_CREATOR",
+];
+
+const TIKTOK_PRIVACY_LABELS: Record<TikTokPrivacyLevel, string> = {
+  SELF_ONLY: "Hanya Saya (Private / Direct Post Sandbox)",
+  INBOX_DRAFT: "Kirim ke Inbox Draft TikTok (Akun Publik / Sandbox)",
+  PUBLIC_TO_EVERYONE: "Publik (Semua Orang)",
+  MUTUAL_FOLLOW_FRIENDS: "Teman (Saling Mengikuti)",
+  FOLLOWER_OF_CREATOR: "Pengikut",
+};
+
+const TIKTOK_PRIVACY_SHORT_LABELS: Record<TikTokPrivacyLevel, string> = {
+  SELF_ONLY: "Hanya Saya (Private)",
+  INBOX_DRAFT: "Inbox Draft TikTok",
+  PUBLIC_TO_EVERYONE: "Publik",
+  MUTUAL_FOLLOW_FRIENDS: "Teman",
+  FOLLOWER_OF_CREATOR: "Pengikut",
+};
+
+function isTikTokPrivacyLevel(val: string): val is TikTokPrivacyLevel {
+  return val in TIKTOK_PRIVACY_LABELS;
+}
+
+function getTikTokStatusTone(status?: string | null): "is-success" | "is-failed" | "is-pending" {
+  const upper = (status || "").toUpperCase();
+  if (upper === "PUBLISH_COMPLETE" || upper === "SEND_TO_USER_INBOX") return "is-success";
+  if (upper.includes("FAIL") || upper.includes("ERROR")) return "is-failed";
+  return "is-pending";
+}
+
+function formatTikTokMaxDuration(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return "";
+  if (sec < 60) return `${Math.round(sec)} dtk`;
+  const mins = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return rem === 0 ? `${mins} menit` : `${mins}m ${rem}d`;
+}
 
 function defaultScheduleDateTimeLocal(): string {
   const dt = new Date(Date.now() + 2 * 60 * 60 * 1000);
@@ -118,10 +163,21 @@ export function CalendarModal({
   const [caption, setCaption] = useState<string>("");
   const [hashtagsText, setHashtagsText] = useState<string>("");
 
+  // TikTok Direct Post compliance settings (unchecked by default per TikTok guidelines)
+  const [tiktokPrivacyLevel, setTiktokPrivacyLevel] = useState<TikTokPrivacyLevel>("SELF_ONLY");
+  const [tiktokAllowComment, setTiktokAllowComment] = useState<boolean>(false);
+  const [tiktokAllowDuet, setTiktokAllowDuet] = useState<boolean>(false);
+  const [tiktokAllowStitch, setTiktokAllowStitch] = useState<boolean>(false);
+  const [tiktokMusicConsent, setTiktokMusicConsent] = useState<boolean>(false);
+  const [tiktokCreatorInfo, setTiktokCreatorInfo] = useState<TikTokCreatorInfo | null>(null);
+  const [loadingCreatorInfo, setLoadingCreatorInfo] = useState<boolean>(false);
+
   const [posts, setPosts] = useState<ScheduledPost[]>([]);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
   const [publishingId, setPublishingId] = useState<string | null>(null);
+  const [checkingStatusId, setCheckingStatusId] = useState<string | null>(null);
+  const [consentPromptPostId, setConsentPromptPostId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
 
@@ -147,7 +203,13 @@ export function CalendarModal({
     if (!dlg) return;
     if (open && !dlg.open) {
       setFeedback(null);
+      setConsentPromptPostId(null);
       setScheduledAt(defaultScheduleDateTimeLocal());
+      setTiktokPrivacyLevel("SELF_ONLY");
+      setTiktokAllowComment(false);
+      setTiktokAllowDuet(false);
+      setTiktokAllowStitch(false);
+      setTiktokMusicConsent(false);
       const initialId =
         (defaultClipId && clips.some((c) => c.id === defaultClipId) ? defaultClipId : clips[0]?.id) || "";
       setSelectedClipId(initialId);
@@ -198,14 +260,66 @@ export function CalendarModal({
     }
   }, []);
 
+  const loadTikTokCreatorInfo = useCallback(async () => {
+    setLoadingCreatorInfo(true);
+    try {
+      const info = await api.getTikTokCreatorInfo();
+      setTiktokCreatorInfo(info);
+      if (info.comment_disabled) setTiktokAllowComment(false);
+      if (info.duet_disabled) setTiktokAllowDuet(false);
+      if (info.stitch_disabled) setTiktokAllowStitch(false);
+    } catch {
+      setTiktokCreatorInfo(null);
+    } finally {
+      setLoadingCreatorInfo(false);
+    }
+  }, []);
+
   const loadOauthStatuses = useCallback(async () => {
     try {
       const list = await api.getOAuthStatus();
       setOauthStatuses(list);
+      const tiktokSt = list.find((s) => s.provider === "tiktok");
+      if (tiktokSt?.connected) {
+        void loadTikTokCreatorInfo();
+      } else {
+        setTiktokCreatorInfo(null);
+      }
     } catch {
       // Non-blocking in calendar bar if status endpoint is unavailable
     }
-  }, []);
+  }, [loadTikTokCreatorInfo]);
+
+  const tiktokOAuthStatus = useMemo(
+    () => oauthStatuses.find((s) => s.provider === "tiktok"),
+    [oauthStatuses],
+  );
+
+  const availableTikTokPrivacyOptions = useMemo<TikTokPrivacyLevel[]>(() => {
+    const rawOpts = tiktokCreatorInfo?.privacy_level_options ?? [];
+    const validFromApi = rawOpts.filter(isTikTokPrivacyLevel);
+    if (validFromApi.length === 0) {
+      return ALL_TIKTOK_PRIVACY_LEVELS;
+    }
+    const merged: TikTokPrivacyLevel[] = [];
+    for (const opt of validFromApi) {
+      if (!merged.includes(opt)) merged.push(opt);
+    }
+    if (!merged.includes("INBOX_DRAFT")) {
+      merged.push("INBOX_DRAFT");
+    }
+    return merged;
+  }, [tiktokCreatorInfo]);
+
+  useEffect(() => {
+    if (!availableTikTokPrivacyOptions.includes(tiktokPrivacyLevel)) {
+      setTiktokPrivacyLevel(
+        availableTikTokPrivacyOptions.includes("SELF_ONLY")
+          ? "SELF_ONLY"
+          : availableTikTokPrivacyOptions[0] || "SELF_ONLY",
+      );
+    }
+  }, [availableTikTokPrivacyOptions, tiktokPrivacyLevel]);
 
   useEffect(() => {
     if (!open) return;
@@ -284,6 +398,13 @@ export function CalendarModal({
       setFeedback({ kind: "error", text: "Tentukan tanggal dan jam publikasi." });
       return;
     }
+    if (platform === "tiktok" && !tiktokMusicConsent) {
+      const msg =
+        "Centang TikTok Music Usage Confirmation terlebih dahulu sebelum menyimpan jadwal TikTok.";
+      setFeedback({ kind: "error", text: msg });
+      onToast?.(msg, true);
+      return;
+    }
 
     setCreating(true);
     setFeedback(null);
@@ -298,6 +419,17 @@ export function CalendarModal({
         title: title.trim(),
         caption: caption.trim(),
         hashtags: parseHashtags(hashtagsText),
+        ...(platform === "tiktok"
+          ? {
+              tiktok_privacy_level: tiktokPrivacyLevel,
+              tiktok_allow_comment: tiktokCreatorInfo?.comment_disabled
+                ? false
+                : tiktokAllowComment,
+              tiktok_allow_duet: tiktokCreatorInfo?.duet_disabled ? false : tiktokAllowDuet,
+              tiktok_allow_stitch: tiktokCreatorInfo?.stitch_disabled ? false : tiktokAllowStitch,
+              tiktok_music_consent: tiktokMusicConsent,
+            }
+          : {}),
       });
       setPosts((prev) => [...prev, created]);
       const msg = `Jadwal ${PLATFORM_LABELS[platform]} berhasil disimpan.`;
@@ -312,22 +444,41 @@ export function CalendarModal({
     }
   };
 
-  const handlePublishNow = async (post: ScheduledPost) => {
+  const handlePublishNow = async (post: ScheduledPost, confirmedMusicConsent = false) => {
+    if (post.platform === "tiktok" && !post.tiktok_music_consent && !confirmedMusicConsent) {
+      setConsentPromptPostId(post.id);
+      setFeedback({
+        kind: "error",
+        text: "Setujui TikTok Music Usage Confirmation pada kartu jadwal sebelum memposting ke TikTok.",
+      });
+      return;
+    }
+
+    setConsentPromptPostId(null);
     setPublishingId(post.id);
     setFeedback(null);
     try {
+      if (post.platform === "tiktok" && !post.tiktok_music_consent && confirmedMusicConsent) {
+        const consentedPost = await api.updateScheduledPost(post.id, {
+          tiktok_music_consent: true,
+        });
+        setPosts((prev) => prev.map((p) => (p.id === consentedPost.id ? consentedPost : p)));
+      }
       const updated = await api.publishScheduledPostNow(post.id);
       setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
       if (updated.status === "published") {
+        const statusSuffix = updated.tiktok_publish_status
+          ? ` (Status TikTok: ${updated.tiktok_publish_status})`
+          : "";
         const msg = updated.publish_url
-          ? `Berhasil dipublikasikan ke ${PLATFORM_LABELS[updated.platform]}: ${updated.publish_url}`
-          : `Berhasil dipublikasikan ke ${PLATFORM_LABELS[updated.platform]}.`;
+          ? `Berhasil dipublikasikan ke ${PLATFORM_LABELS[updated.platform]}: ${updated.publish_url}${statusSuffix}`
+          : `Berhasil dipublikasikan ke ${PLATFORM_LABELS[updated.platform]}${statusSuffix}.`;
         setFeedback({ kind: "ok", text: msg });
         onToast?.(msg);
       } else {
         const msg =
           updated.error ||
-          "Publikasi gagal. Pastikan Webhook Publish atau Token OAuth YouTube sudah diisi di Pengaturan.";
+          "Publikasi gagal. Pastikan akun OAuth atau Webhook Publish sudah terhubung di Pengaturan.";
         setFeedback({ kind: "error", text: msg });
         onToast?.(msg, true);
       }
@@ -337,6 +488,32 @@ export function CalendarModal({
       onToast?.(msg, true);
     } finally {
       setPublishingId(null);
+    }
+  };
+
+  const handleRefreshTikTokStatus = async (post: ScheduledPost) => {
+    setCheckingStatusId(post.id);
+    setFeedback(null);
+    try {
+      const res = await api.refreshTikTokPublishStatus(post.id);
+      setPosts((prev) => prev.map((p) => (p.id === res.post.id ? res.post : p)));
+      const stLabel = res.tiktok_status?.status || res.post.tiktok_publish_status || "UNKNOWN";
+      const failReason = res.tiktok_status?.fail_reason;
+      if (failReason) {
+        const msg = `Status TikTok (${stLabel}): ${failReason}`;
+        setFeedback({ kind: "error", text: msg });
+        onToast?.(msg, true);
+      } else {
+        const msg = `Status TikTok diperbarui: ${stLabel}`;
+        setFeedback({ kind: "ok", text: msg });
+        onToast?.(msg);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Gagal memeriksa status publikasi TikTok.";
+      setFeedback({ kind: "error", text: msg });
+      onToast?.(msg, true);
+    } finally {
+      setCheckingStatusId(null);
     }
   };
 
@@ -581,8 +758,169 @@ export function CalendarModal({
                 />
               </div>
 
+              {platform === "tiktok" && (
+                <div
+                  className="tiktok-compliance-panel"
+                  role="region"
+                  aria-label="Pengaturan Posting TikTok Direct Post Guidelines"
+                >
+                  <div className="tiktok-compliance-head">
+                    <strong>Pengaturan Posting TikTok (Direct Post Guidelines)</strong>
+                    {tiktokOAuthStatus?.connected && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        disabled={loadingCreatorInfo}
+                        onClick={() => void loadTikTokCreatorInfo()}
+                      >
+                        {loadingCreatorInfo ? "Memuat Info..." : "Segarkan Info Kreator"}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="tiktok-creator-bar">
+                    {tiktokCreatorInfo?.connected || tiktokOAuthStatus?.connected ? (
+                      <>
+                        {tiktokCreatorInfo?.creator_avatar_url ? (
+                          <img
+                            src={tiktokCreatorInfo.creator_avatar_url}
+                            alt={tiktokCreatorInfo.creator_nickname || "Avatar kreator TikTok"}
+                            className="tiktok-creator-avatar"
+                          />
+                        ) : (
+                          <span className="tiktok-creator-avatar is-placeholder" aria-hidden="true">
+                            TT
+                          </span>
+                        )}
+                        <div className="tiktok-creator-identity">
+                          <span className="tiktok-creator-label">Akun Kreator TikTok</span>
+                          <div className="tiktok-creator-name-row">
+                            <strong>
+                              {tiktokCreatorInfo?.creator_nickname ||
+                                tiktokOAuthStatus?.account_name ||
+                                "Akun TikTok Terhubung"}
+                            </strong>
+                            {tiktokCreatorInfo?.creator_username && (
+                              <span className="mono tiktok-creator-handle">
+                                @{tiktokCreatorInfo.creator_username.replace(/^@/, "")}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {tiktokCreatorInfo && tiktokCreatorInfo.max_video_post_duration_sec > 0 && (
+                          <span className="tiktok-status-pill is-pending mono">
+                            Maks. {formatTikTokMaxDuration(tiktokCreatorInfo.max_video_post_duration_sec)}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="field-hint">
+                        Akun Kreator TikTok: Hubungkan akun TikTok di atas terlebih dahulu untuk memuat
+                        nama kreator dan batas privasi resmi TikTok.
+                      </span>
+                    )}
+                  </div>
+
+                  {tiktokCreatorInfo?.error && (
+                    <span className="tiktok-consent-hint">{tiktokCreatorInfo.error}</span>
+                  )}
+
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="cal-tiktok-privacy-select">
+                      Privasi Video TikTok
+                    </label>
+                    <select
+                      id="cal-tiktok-privacy-select"
+                      className="select-input"
+                      value={tiktokPrivacyLevel}
+                      onChange={(e) => setTiktokPrivacyLevel(e.target.value as TikTokPrivacyLevel)}
+                    >
+                      {availableTikTokPrivacyOptions.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {TIKTOK_PRIVACY_LABELS[opt]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="field-group">
+                    <span className="field-label">Pengaturan Interaksi (Default nonaktif sesuai aturan TikTok)</span>
+                    <div className="tiktok-toggles-row">
+                      <label
+                        className={`tiktok-toggle-item${tiktokAllowComment ? " is-checked" : ""}${
+                          tiktokCreatorInfo?.comment_disabled ? " is-disabled" : ""
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={tiktokAllowComment}
+                          disabled={Boolean(tiktokCreatorInfo?.comment_disabled)}
+                          onChange={(e) => setTiktokAllowComment(e.target.checked)}
+                        />
+                        <span>Izinkan Komentar</span>
+                      </label>
+
+                      <label
+                        className={`tiktok-toggle-item${tiktokAllowDuet ? " is-checked" : ""}${
+                          tiktokCreatorInfo?.duet_disabled ? " is-disabled" : ""
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={tiktokAllowDuet}
+                          disabled={Boolean(tiktokCreatorInfo?.duet_disabled)}
+                          onChange={(e) => setTiktokAllowDuet(e.target.checked)}
+                        />
+                        <span>Izinkan Duet</span>
+                      </label>
+
+                      <label
+                        className={`tiktok-toggle-item${tiktokAllowStitch ? " is-checked" : ""}${
+                          tiktokCreatorInfo?.stitch_disabled ? " is-disabled" : ""
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={tiktokAllowStitch}
+                          disabled={Boolean(tiktokCreatorInfo?.stitch_disabled)}
+                          onChange={(e) => setTiktokAllowStitch(e.target.checked)}
+                        />
+                        <span>Izinkan Stitch</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <label
+                    className={`tiktok-consent-check${tiktokMusicConsent ? " is-accepted" : ""}`}
+                    htmlFor="cal-tiktok-music-consent"
+                  >
+                    <input
+                      id="cal-tiktok-music-consent"
+                      type="checkbox"
+                      checked={tiktokMusicConsent}
+                      onChange={(e) => setTiktokMusicConsent(e.target.checked)}
+                    />
+                    <span>
+                      Dengan memposting ke TikTok, saya menyetujui TikTok Music Usage Confirmation dan
+                      memahami video akan diunggah ke akun TikTok saya.
+                    </span>
+                  </label>
+
+                  {!tiktokMusicConsent && (
+                    <span className="tiktok-consent-hint" role="alert">
+                      Wajib centang Konfirmasi Musik & Persetujuan Posting di atas sebelum menyimpan
+                      jadwal TikTok.
+                    </span>
+                  )}
+                </div>
+              )}
+
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                <button type="submit" className="btn btn-primary" disabled={creating}>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={creating || (platform === "tiktok" && !tiktokMusicConsent)}
+                >
                   {creating ? "Menyimpan Jadwal..." : "Tambahkan ke Kalender"}
                 </button>
               </div>
@@ -648,8 +986,16 @@ export function CalendarModal({
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {filteredPosts.map((post) => {
                 const isPublishing = publishingId === post.id;
+                const isCheckingStatus = checkingStatusId === post.id;
                 const isDeleting = deletingId === post.id;
                 const isUpdating = updatingId === post.id;
+                const showConsentPrompt = consentPromptPostId === post.id;
+                const postPrivacy = post.tiktok_privacy_level || "SELF_ONLY";
+                const allowedInteractions = [
+                  post.tiktok_allow_comment ? "Komentar" : null,
+                  post.tiktok_allow_duet ? "Duet" : null,
+                  post.tiktok_allow_stitch ? "Stitch" : null,
+                ].filter(Boolean) as string[];
                 return (
                   <article
                     key={post.id}
@@ -733,6 +1079,71 @@ export function CalendarModal({
                       </p>
                     )}
 
+                    {post.platform === "tiktok" && (
+                      <div className="tiktok-post-meta">
+                        <span className="field-hint">
+                          Privasi:{" "}
+                          <strong style={{ color: "var(--ink-primary)" }}>
+                            {TIKTOK_PRIVACY_SHORT_LABELS[postPrivacy]}
+                          </strong>
+                        </span>
+                        <span className="field-hint">
+                          Interaksi:{" "}
+                          <strong style={{ color: "var(--ink-primary)" }}>
+                            {allowedInteractions.length > 0
+                              ? allowedInteractions.join(", ")
+                              : "Komentar/Duet/Stitch nonaktif"}
+                          </strong>
+                        </span>
+                        {post.tiktok_publish_id && (
+                          <div className="tiktok-post-status-row">
+                            <span
+                              className={`tiktok-status-pill mono ${getTikTokStatusTone(
+                                post.tiktok_publish_status,
+                              )}`}
+                              title={`Publish ID: ${post.tiktok_publish_id}`}
+                            >
+                              {post.tiktok_publish_status || "PROCESSING_UPLOAD"}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-xs"
+                              disabled={isCheckingStatus || isPublishing}
+                              onClick={() => void handleRefreshTikTokStatus(post)}
+                            >
+                              {isCheckingStatus ? "Mengecek..." : "Cek Status TikTok"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {showConsentPrompt && (
+                      <div className="tiktok-consent-confirm" role="alert">
+                        <span>
+                          Dengan memposting ke TikTok, saya menyetujui TikTok Music Usage Confirmation
+                          dan memahami video akan diunggah ke akun TikTok saya.
+                        </span>
+                        <div className="tiktok-consent-confirm-actions">
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-xs"
+                            disabled={isPublishing}
+                            onClick={() => void handlePublishNow(post, true)}
+                          >
+                            Setujui & Publish Sekarang
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            onClick={() => setConsentPromptPostId(null)}
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     {post.hashtags.length > 0 && (
                       <div className="theme-tags">
                         {post.hashtags.map((tag, idx) => (
@@ -773,7 +1184,8 @@ export function CalendarModal({
 
       <div className="dialog-foot">
         <span className="field-hint">
-          Direct Publish menggunakan YouTube OAuth atau Webhook (Make/Zapier/n8n) yang diatur di Pengaturan.
+          Direct Publish mendukung TikTok Content Posting API, YouTube OAuth, Instagram, dan Webhook
+          (Make/Zapier/n8n) yang diatur di Pengaturan.
         </span>
         <button type="button" className="btn btn-ghost" onClick={() => dialogRef.current?.close()}>
           Selesai

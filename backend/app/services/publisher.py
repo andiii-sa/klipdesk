@@ -8,7 +8,7 @@ from typing import Literal, Optional
 
 import httpx
 
-from app.models import AppSettings, ScheduledPost
+from app.models import AppSettings, ScheduledPost, TikTokCreatorInfo
 from app.services import oauth
 
 PLATFORM_TO_OAUTH_PROVIDER: dict[str, str] = {
@@ -187,6 +187,121 @@ async def _publish_via_webhook(
         return post
 
 
+def _fallback_tiktok_nickname(settings: AppSettings) -> str:
+    try:
+        for st in oauth.get_oauth_statuses(settings):
+            if st.provider == "tiktok" and st.account_name:
+                return st.account_name
+    except Exception:
+        pass
+    return ""
+
+
+async def fetch_tiktok_creator_info(settings: AppSettings) -> TikTokCreatorInfo:
+    """Query TikTok Creator Info API for allowed privacy levels and interaction limits."""
+    token = await oauth.get_valid_access_token("tiktok", settings)
+    if not token:
+        return TikTokCreatorInfo(
+            connected=False,
+            error="Akun TikTok belum terhubung.",
+        )
+
+    url = "https://open.tiktokapis.com/v2/post/publish/creator_info/query/"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json; charset=UTF-8",
+    }
+    fallback_nickname = _fallback_tiktok_nickname(settings)
+
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(url, headers=headers)
+        if resp.status_code >= 400:
+            return TikTokCreatorInfo(
+                connected=True,
+                creator_nickname=fallback_nickname,
+                privacy_level_options=["SELF_ONLY", "INBOX_DRAFT"],
+                error=f"TikTok creator_info gagal ({resp.status_code}): {resp.text[:300]}",
+            )
+
+        body = resp.json()
+        err_obj = body.get("error") if isinstance(body, dict) else None
+        if isinstance(err_obj, dict) and err_obj.get("code") not in (None, "", "ok"):
+            return TikTokCreatorInfo(
+                connected=True,
+                creator_nickname=fallback_nickname,
+                privacy_level_options=["SELF_ONLY", "INBOX_DRAFT"],
+                error=f"TikTok API error ({err_obj.get('code')}): {err_obj.get('message') or resp.text[:300]}",
+            )
+
+        data = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), dict) else {}
+        raw_options = data.get("privacy_level_options") or []
+        privacy_options = [str(opt).strip() for opt in raw_options if str(opt).strip()]
+        raw_max_dur = data.get("max_video_post_duration_sec")
+        try:
+            max_duration = int(raw_max_dur) if raw_max_dur is not None else 600
+        except (TypeError, ValueError):
+            max_duration = 600
+
+        return TikTokCreatorInfo(
+            connected=True,
+            creator_username=str(data.get("creator_username") or "").strip(),
+            creator_nickname=str(data.get("creator_nickname") or "").strip() or fallback_nickname,
+            creator_avatar_url=str(data.get("creator_avatar_url") or "").strip(),
+            privacy_level_options=privacy_options,
+            comment_disabled=bool(data.get("comment_disabled", False)),
+            duet_disabled=bool(data.get("duet_disabled", False)),
+            stitch_disabled=bool(data.get("stitch_disabled", False)),
+            max_video_post_duration_sec=max_duration,
+            error=None,
+        )
+    except Exception as exc:
+        return TikTokCreatorInfo(
+            connected=True,
+            creator_nickname=fallback_nickname,
+            privacy_level_options=["SELF_ONLY", "INBOX_DRAFT"],
+            error=str(exc),
+        )
+
+
+async def fetch_tiktok_publish_status(publish_id: str, settings: AppSettings) -> dict:
+    """Fetch live TikTok video publish status via Content Posting API v2."""
+    token = await oauth.get_valid_access_token("tiktok", settings)
+    if not token:
+        raise RuntimeError("Akun TikTok belum terhubung.")
+
+    url = "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json; charset=UTF-8",
+    }
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        resp = await client.post(url, headers=headers, json={"publish_id": publish_id})
+
+    if resp.status_code >= 400:
+        raise RuntimeError(
+            f"TikTok status fetch gagal ({resp.status_code}): {resp.text[:300]}"
+        )
+
+    body = resp.json()
+    err_obj = body.get("error") if isinstance(body, dict) else None
+    if isinstance(err_obj, dict) and err_obj.get("code") not in (None, "", "ok"):
+        raise RuntimeError(
+            f"TikTok API error ({err_obj.get('code')}): {err_obj.get('message') or resp.text[:300]}"
+        )
+
+    data = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), dict) else {}
+    return {
+        "publish_id": publish_id,
+        "status": data.get("status", "UNKNOWN"),
+        "fail_reason": data.get("fail_reason"),
+        "publicly_available_post_id": (
+            data.get("publicaly_available_post_id")
+            or data.get("publicly_available_post_id")
+        ),
+    }
+
+
 async def publish_scheduled_post(
     post: ScheduledPost,
     video_path: Path,
@@ -328,10 +443,10 @@ async def publish_scheduled_post(
         tt_payload = {
             "post_info": {
                 "title": (_format_post_body(post) or post.title or "KlipDesk Video")[:2200],
-                "privacy_level": "SELF_ONLY",
-                "disable_duet": False,
-                "disable_comment": False,
-                "disable_stitch": False,
+                "privacy_level": post.tiktok_privacy_level or "SELF_ONLY",
+                "disable_comment": not bool(post.tiktok_allow_comment),
+                "disable_duet": not bool(post.tiktok_allow_duet),
+                "disable_stitch": not bool(post.tiktok_allow_stitch),
             },
             "source_info": source_info,
         }
@@ -341,32 +456,48 @@ async def publish_scheduled_post(
         }
         try:
             async with httpx.AsyncClient(timeout=300.0) as client:
-                init_resp = await client.post(
-                    tt_init_url,
-                    headers=tt_headers,
-                    json=tt_payload,
-                )
                 used_inbox_fallback = False
-                if (
-                    init_resp.status_code == 403
-                    and "unaudited_client_can_only_post_to_private_accounts" in init_resp.text
-                ):
-                    # Try TikTok Inbox/Draft endpoint (video.upload scope) for unaudited/sandbox clients
-                    inbox_resp = await client.post(
+                if post.tiktok_privacy_level == "INBOX_DRAFT":
+                    used_inbox_fallback = True
+                    init_resp = await client.post(
                         tt_inbox_url,
                         headers=tt_headers,
                         json={"source_info": source_info},
                     )
-                    if inbox_resp.status_code < 400:
-                        init_resp = inbox_resp
-                        used_inbox_fallback = True
-                    elif "unaudited_client_can_only_post_to_private_accounts" in inbox_resp.text:
+                    if (
+                        init_resp.status_code >= 400
+                        and "unaudited_client_can_only_post_to_private_accounts" in init_resp.text
+                    ):
                         raise RuntimeError(
                             "Aplikasi TikTok Sandbox/belum diaudit hanya diizinkan upload ke akun TikTok berstatus Private. "
                             "Aktifkan 'Akun Privat' sementara di pengaturan privasi akun TikTok tes Anda (atau ajukan Audit Direct Post di TikTok Developer Portal), lalu coba Publish lagi."
                         )
-                    else:
-                        init_resp = inbox_resp
+                else:
+                    init_resp = await client.post(
+                        tt_init_url,
+                        headers=tt_headers,
+                        json=tt_payload,
+                    )
+                    if (
+                        init_resp.status_code == 403
+                        and "unaudited_client_can_only_post_to_private_accounts" in init_resp.text
+                    ):
+                        # Try TikTok Inbox/Draft endpoint (video.upload scope) for unaudited/sandbox clients
+                        inbox_resp = await client.post(
+                            tt_inbox_url,
+                            headers=tt_headers,
+                            json={"source_info": source_info},
+                        )
+                        if inbox_resp.status_code < 400:
+                            init_resp = inbox_resp
+                            used_inbox_fallback = True
+                        elif "unaudited_client_can_only_post_to_private_accounts" in inbox_resp.text:
+                            raise RuntimeError(
+                                "Aplikasi TikTok Sandbox/belum diaudit hanya diizinkan upload ke akun TikTok berstatus Private. "
+                                "Aktifkan 'Akun Privat' sementara di pengaturan privasi akun TikTok tes Anda (atau ajukan Audit Direct Post di TikTok Developer Portal), lalu coba Publish lagi."
+                            )
+                        else:
+                            init_resp = inbox_resp
                 if init_resp.status_code >= 400:
                     raise RuntimeError(
                         f"TikTok init upload gagal ({init_resp.status_code}): {init_resp.text[:300]}"
@@ -396,6 +527,18 @@ async def publish_scheduled_post(
                     raise RuntimeError(
                         f"TikTok upload video gagal ({up_resp.status_code}): {up_resp.text[:300]}"
                     )
+
+            post.tiktok_publish_id = publish_id or None
+            fallback_status = "SEND_TO_USER_INBOX" if used_inbox_fallback else "PROCESSING_UPLOAD"
+            if publish_id:
+                try:
+                    status_info = await fetch_tiktok_publish_status(publish_id, settings)
+                    fetched_status = str(status_info.get("status") or "").strip()
+                    post.tiktok_publish_status = fetched_status or fallback_status
+                except Exception:
+                    post.tiktok_publish_status = fallback_status
+            else:
+                post.tiktok_publish_status = fallback_status
 
             post.status = "published"
             post.publish_url = (
