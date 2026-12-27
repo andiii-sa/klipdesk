@@ -2427,7 +2427,13 @@ async def oauth_tiktok_creator_info_endpoint():
 
 @app.post("/api/oauth/{provider}/start")
 def oauth_start_endpoint(provider: OAuthProvider, request: Request):
-    redirect_uri = f"{str(request.base_url).rstrip('/')}/api/oauth/{provider}/callback"
+    if provider == "instagram":
+        redirect_uri = (
+            os.getenv("KLIPDESK_INSTAGRAM_REDIRECT_URI", "").strip()
+            or "https://andiii-sa.github.io/klipdesk/oauth-callback.html"
+        )
+    else:
+        redirect_uri = f"{str(request.base_url).rstrip('/')}/api/oauth/{provider}/callback"
     try:
         result = oauth.create_auth_url(provider, load_settings(), redirect_uri)
     except ValueError as exc:

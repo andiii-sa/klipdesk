@@ -1020,7 +1020,7 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
                 </div>
 
                 <span className="field-hint mono">
-                  Redirect URI lokal: http://127.0.0.1:8000/api/oauth/&lt;provider&gt;/callback (youtube / tiktok / instagram)
+                  Redirect URI: YouTube/TikTok = http://127.0.0.1:8000/api/oauth/&lt;provider&gt;/callback | Instagram/Meta = https://andiii-sa.github.io/klipdesk/oauth-callback.html
                 </span>
               </div>
             </details>

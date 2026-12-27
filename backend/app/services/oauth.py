@@ -204,15 +204,13 @@ def create_auth_url(provider: str, settings: AppSettings, redirect_uri: str) -> 
             "code_challenge": code_challenge,
             "code_challenge_method": "S256",
         }
-    else:  # instagram (Meta)
+    else:  # instagram (Meta Graph Login v21 uses client_secret + state without manual PKCE)
         params = {
             "client_id": client_id,
             "redirect_uri": redirect_uri,
             "response_type": "code",
             "scope": scope_str,
             "state": state,
-            "code_challenge": code_challenge,
-            "code_challenge_method": "S256",
         }
 
     now_ts = time.time()
@@ -307,7 +305,7 @@ async def exchange_code_for_token(
 
     client_id, client_secret = _get_client_credentials(prov, settings)
     code_verifier = str(state_entry.get("code_verifier") or "")
-    effective_redirect = redirect_uri or str(state_entry.get("redirect_uri") or "")
+    effective_redirect = str(state_entry.get("redirect_uri") or "") or redirect_uri
 
     async with httpx.AsyncClient(timeout=20.0) as client:
         if prov == "youtube":
@@ -336,14 +334,13 @@ async def exchange_code_for_token(
                 },
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
             )
-        else:  # instagram (Meta)
+        else:  # instagram (Meta Graph v21)
             resp = await client.post(
                 cfg["token_url"],
                 data={
                     "client_id": client_id,
                     "client_secret": client_secret,
                     "code": code_clean,
-                    "code_verifier": code_verifier,
                     "redirect_uri": effective_redirect,
                 },
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
