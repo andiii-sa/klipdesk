@@ -1,0 +1,24 @@
+# Python / uv
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node / frontend / desktop
+node_modules/
+frontend/dist/
+desktop/dist/
+desktop/vendor/
+*.tsbuildinfo
+*.dmg
+
+# Local runtime data & secrets
+data/
+.env
+*.local
+*.klipdesk
+*.log
+*.tmp
+
+# macOS
+.DS_Store

@@ -1,0 +1,422 @@
+from __future__ import annotations
+
+import csv
+import io
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal, Optional
+
+import httpx
+
+from app.models import AppSettings, ScheduledPost
+from app.services import oauth
+
+PLATFORM_TO_OAUTH_PROVIDER: dict[str, str] = {
+    "youtube_shorts": "youtube",
+    "tiktok": "tiktok",
+    "instagram_reels": "instagram",
+}
+
+_NO_CREDS_ERROR = (
+    "Belum ada akun OAuth terhubung untuk platform ini. "
+    "Login OAuth 1-Klik di Settings/Kalender, isi Publish Webhook URL di Settings, "
+    "atau gunakan Export CSV untuk Buffer/Metricool."
+)
+
+_INSTAGRAM_HOSTING_ERROR = (
+    "Akun Instagram OAuth sudah terhubung, tetapi Meta Graph API membutuhkan URL video publik "
+    "(video_url) untuk publish Reels. Isi Publish Webhook URL di Settings (token Meta OAuth "
+    "akan diteruskan otomatis sebagai meta_access_token) atau gunakan Export CSV untuk Buffer/Metricool."
+)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_schedule_dt(scheduled_at: str) -> tuple[str, str, str]:
+    """Parse an ISO datetime string into (date_yyyy_mm_dd, time_hh_mm, buffer_posting_time)."""
+    raw = (scheduled_at or "").strip()
+    if not raw:
+        return "", "", ""
+    try:
+        normalized = raw.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(normalized)
+        return (
+            dt.strftime("%Y-%m-%d"),
+            dt.strftime("%H:%M"),
+            dt.strftime("%Y-%m-%d %H:%M"),
+        )
+    except ValueError:
+        parts = raw.replace("T", " ").split(" ")
+        date_part = parts[0] if parts else raw
+        time_part = parts[1][:5] if len(parts) > 1 else "09:00"
+        return date_part, time_part, f"{date_part} {time_part}".strip()
+
+
+def _format_post_body(post: ScheduledPost) -> str:
+    caption = (post.caption or "").strip()
+    title = (post.title or "").strip()
+    tags_clean = [
+        t if t.startswith("#") else f"#{t}"
+        for t in (post.hashtags or [])
+        if str(t).strip()
+    ]
+    parts: list[str] = []
+    if caption:
+        parts.append(caption)
+    elif title:
+        parts.append(title)
+    if tags_clean:
+        tag_str = " ".join(tags_clean)
+        if tag_str not in (parts[0] if parts else ""):
+            parts.append(tag_str)
+    return "\n\n".join(parts).strip()
+
+
+def export_calendar_csv(
+    posts: list[ScheduledPost],
+    format_type: Literal["buffer", "metricool"] = "buffer",
+) -> str:
+    """Export scheduled posts to UTF-8 CSV compatible with Buffer or Metricool import."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+
+    if format_type == "metricool":
+        writer.writerow(
+            [
+                "Text",
+                "Date",
+                "Time",
+                "Draft",
+                "Facebook",
+                "Twitter",
+                "LinkedIn",
+                "Instagram",
+                "TikTok",
+                "YouTube",
+            ]
+        )
+        for post in posts:
+            date_str, time_str, _ = _parse_schedule_dt(post.scheduled_at)
+            is_draft = "true" if post.status == "draft" else "false"
+            is_ig = "true" if post.platform == "instagram_reels" else "false"
+            is_tt = "true" if post.platform == "tiktok" else "false"
+            is_yt = "true" if post.platform == "youtube_shorts" else "false"
+            writer.writerow(
+                [
+                    _format_post_body(post),
+                    date_str,
+                    time_str,
+                    is_draft,
+                    "false",
+                    "false",
+                    "false",
+                    is_ig,
+                    is_tt,
+                    is_yt,
+                ]
+            )
+    else:
+        # Standard Buffer CSV import format
+        writer.writerow(["Text", "Image URL", "Tags", "Posting Time"])
+        for post in posts:
+            _, _, posting_time = _parse_schedule_dt(post.scheduled_at)
+            tags_csv = ", ".join(
+                str(t).strip().lstrip("#") for t in (post.hashtags or []) if str(t).strip()
+            )
+            writer.writerow(
+                [
+                    _format_post_body(post),
+                    post.publish_url or "",
+                    tags_csv,
+                    posting_time,
+                ]
+            )
+
+    return buf.getvalue()
+
+
+async def _publish_via_webhook(
+    post: ScheduledPost,
+    video_path: Path,
+    cover_path: Optional[Path],
+    webhook_url: str,
+    extra_payload: Optional[dict[str, object]] = None,
+) -> ScheduledPost:
+    payload: dict[str, object] = {
+        "post_id": post.id,
+        "project_id": post.project_id,
+        "clip_id": post.clip_id,
+        "platform": post.platform,
+        "scheduled_at": post.scheduled_at,
+        "title": post.title,
+        "caption": post.caption,
+        "hashtags": post.hashtags,
+        "formatted_text": _format_post_body(post),
+        "video_path": str(video_path) if video_path else None,
+        "cover_path": str(cover_path) if cover_path else None,
+    }
+    if extra_payload:
+        payload.update(extra_payload)
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(webhook_url, json=payload)
+            if resp.status_code >= 400:
+                raise RuntimeError(
+                    f"Webhook publish gagal ({resp.status_code}): {resp.text[:300]}"
+                )
+            pub_url: Optional[str] = None
+            try:
+                body = resp.json()
+                if isinstance(body, dict):
+                    pub_url = str(body.get("publish_url") or body.get("url") or "").strip() or None
+            except Exception:
+                pub_url = None
+
+        post.status = "published"
+        if pub_url:
+            post.publish_url = pub_url
+        post.error = None
+        post.updated_at = _utc_now_iso()
+        return post
+    except Exception as exc:
+        post.status = "failed"
+        post.error = str(exc)
+        post.updated_at = _utc_now_iso()
+        return post
+
+
+async def publish_scheduled_post(
+    post: ScheduledPost,
+    video_path: Path,
+    cover_path: Optional[Path],
+    settings: AppSettings,
+) -> ScheduledPost:
+    """Publish a scheduled post via OAuth 1-Klik (YouTube/TikTok/Instagram) or Webhook URL.
+
+    Updates and returns `post` with `status`, `publish_url`, `error`, and `updated_at`.
+    """
+    provider = PLATFORM_TO_OAUTH_PROVIDER.get(post.platform, "")
+    oauth_token = await oauth.get_valid_access_token(provider, settings) if provider else None
+    webhook_url = (settings.publish_webhook_url or "").strip()
+
+    # 1. Direct YouTube Shorts resumable upload via YouTube Data API v3
+    if post.platform == "youtube_shorts":
+        yt_token = (oauth_token or settings.youtube_oauth_token or "").strip()
+        if yt_token:
+            if not video_path or not Path(video_path).is_file():
+                post.status = "failed"
+                post.error = f"File video render tidak ditemukan: {video_path}"
+                post.updated_at = _utc_now_iso()
+                return post
+
+            vpath = Path(video_path)
+            file_bytes = vpath.read_bytes()
+            clean_tags = [
+                str(t).strip().lstrip("#") for t in (post.hashtags or []) if str(t).strip()
+            ]
+            if "Shorts" not in clean_tags and "shorts" not in clean_tags:
+                clean_tags.append("Shorts")
+
+            desc_body = _format_post_body(post)
+            if "#Shorts" not in desc_body and "#shorts" not in desc_body:
+                desc_body = f"{desc_body}\n\n#Shorts".strip()
+
+            status_meta: dict[str, object] = {
+                "privacyStatus": "public",
+                "selfDeclaredMadeForKids": False,
+            }
+            # Schedule future publishAt if scheduled_at is strictly in the future
+            if post.scheduled_at:
+                try:
+                    sched_dt = datetime.fromisoformat(post.scheduled_at.replace("Z", "+00:00"))
+                    if sched_dt.tzinfo is None:
+                        sched_dt = sched_dt.replace(tzinfo=timezone.utc)
+                    if sched_dt > datetime.now(timezone.utc):
+                        status_meta["privacyStatus"] = "private"
+                        status_meta["publishAt"] = sched_dt.isoformat()
+                except ValueError:
+                    pass
+
+            metadata = {
+                "snippet": {
+                    "title": (post.title or "KlipDesk Short")[:100],
+                    "description": desc_body[:5000],
+                    "tags": clean_tags[:30],
+                    "categoryId": "22",
+                },
+                "status": status_meta,
+            }
+
+            init_url = (
+                "https://www.googleapis.com/upload/youtube/v3/videos"
+                "?uploadType=resumable&part=snippet,status"
+            )
+            init_headers = {
+                "Authorization": f"Bearer {yt_token}",
+                "Content-Type": "application/json; charset=UTF-8",
+                "X-Upload-Content-Length": str(len(file_bytes)),
+                "X-Upload-Content-Type": "video/mp4",
+            }
+
+            try:
+                async with httpx.AsyncClient(timeout=300.0) as client:
+                    init_resp = await client.post(init_url, headers=init_headers, json=metadata)
+                    if init_resp.status_code >= 400:
+                        raise RuntimeError(
+                            f"YouTube init upload gagal ({init_resp.status_code}): {init_resp.text[:300]}"
+                        )
+                    upload_url = init_resp.headers.get("Location") or init_resp.headers.get("location")
+                    if not upload_url:
+                        raise RuntimeError("YouTube API tidak mengembalikan header Location resumable upload.")
+
+                    up_resp = await client.put(
+                        upload_url,
+                        headers={
+                            "Authorization": f"Bearer {yt_token}",
+                            "Content-Type": "video/mp4",
+                            "Content-Length": str(len(file_bytes)),
+                        },
+                        content=file_bytes,
+                    )
+                    if up_resp.status_code >= 400:
+                        raise RuntimeError(
+                            f"YouTube upload video gagal ({up_resp.status_code}): {up_resp.text[:300]}"
+                        )
+                    data = up_resp.json()
+                    video_id = str(data.get("id") or "").strip()
+                    if not video_id:
+                        raise RuntimeError("YouTube API tidak mengembalikan ID video setelah upload.")
+
+                post.status = "published"
+                post.publish_url = f"https://youtube.com/shorts/{video_id}"
+                post.error = None
+                post.updated_at = _utc_now_iso()
+                return post
+            except Exception as exc:
+                post.status = "failed"
+                post.error = str(exc)
+                post.updated_at = _utc_now_iso()
+                return post
+
+    # 2. Direct TikTok Content Posting API v2 FILE_UPLOAD
+    if post.platform == "tiktok" and oauth_token:
+        if not video_path or not Path(video_path).is_file():
+            post.status = "failed"
+            post.error = f"File video render tidak ditemukan: {video_path}"
+            post.updated_at = _utc_now_iso()
+            return post
+
+        vpath = Path(video_path)
+        file_bytes = vpath.read_bytes()
+        video_size = len(file_bytes)
+        if video_size <= 0:
+            post.status = "failed"
+            post.error = f"File video render kosong: {video_path}"
+            post.updated_at = _utc_now_iso()
+            return post
+
+        tt_init_url = "https://open.tiktokapis.com/v2/post/publish/video/init/"
+        tt_payload = {
+            "post_info": {
+                "title": (_format_post_body(post) or post.title or "KlipDesk Video")[:2200],
+                "privacy_level": "SELF_ONLY",
+                "disable_duet": False,
+                "disable_comment": False,
+                "disable_stitch": False,
+            },
+            "source_info": {
+                "source": "FILE_UPLOAD",
+                "video_size": video_size,
+                "chunk_size": video_size,
+                "total_chunk_count": 1,
+            },
+        }
+        try:
+            async with httpx.AsyncClient(timeout=300.0) as client:
+                init_resp = await client.post(
+                    tt_init_url,
+                    headers={
+                        "Authorization": f"Bearer {oauth_token}",
+                        "Content-Type": "application/json; charset=UTF-8",
+                    },
+                    json=tt_payload,
+                )
+                if init_resp.status_code >= 400:
+                    raise RuntimeError(
+                        f"TikTok init upload gagal ({init_resp.status_code}): {init_resp.text[:300]}"
+                    )
+                init_body = init_resp.json()
+                err_obj = init_body.get("error") if isinstance(init_body, dict) else None
+                if isinstance(err_obj, dict) and err_obj.get("code") not in (None, "", "ok"):
+                    raise RuntimeError(
+                        f"TikTok API error ({err_obj.get('code')}): {err_obj.get('message') or init_resp.text[:300]}"
+                    )
+                data_obj = init_body.get("data") if isinstance(init_body, dict) else {}
+                upload_url = str((data_obj or {}).get("upload_url") or "").strip()
+                publish_id = str((data_obj or {}).get("publish_id") or "").strip()
+                if not upload_url:
+                    raise RuntimeError("TikTok API tidak mengembalikan upload_url.")
+
+                up_resp = await client.put(
+                    upload_url,
+                    headers={
+                        "Content-Type": "video/mp4",
+                        "Content-Length": str(video_size),
+                        "Content-Range": f"bytes 0-{video_size - 1}/{video_size}",
+                    },
+                    content=file_bytes,
+                )
+                if up_resp.status_code >= 400:
+                    raise RuntimeError(
+                        f"TikTok upload video gagal ({up_resp.status_code}): {up_resp.text[:300]}"
+                    )
+
+            post.status = "published"
+            post.publish_url = (
+                f"https://www.tiktok.com/creator-center/content?publish_id={publish_id}"
+                if publish_id
+                else "https://www.tiktok.com/"
+            )
+            post.error = None
+            post.updated_at = _utc_now_iso()
+            return post
+        except Exception as exc:
+            post.status = "failed"
+            post.error = str(exc)
+            post.updated_at = _utc_now_iso()
+            return post
+
+    # 3. Instagram Reels via Meta OAuth + Webhook relay (Meta Graph API requires a public video_url)
+    if post.platform == "instagram_reels" and oauth_token:
+        if webhook_url:
+            return await _publish_via_webhook(
+                post=post,
+                video_path=video_path,
+                cover_path=cover_path,
+                webhook_url=webhook_url,
+                extra_payload={
+                    "meta_access_token": oauth_token,
+                    "oauth_provider": "instagram",
+                },
+            )
+        post.status = "failed"
+        post.error = _INSTAGRAM_HOSTING_ERROR
+        post.updated_at = _utc_now_iso()
+        return post
+
+    # 4. Generic Webhook integration (Zapier / Make / n8n / custom publisher)
+    if webhook_url:
+        return await _publish_via_webhook(
+            post=post,
+            video_path=video_path,
+            cover_path=cover_path,
+            webhook_url=webhook_url,
+        )
+
+    # 5. Neither OAuth token nor Webhook URL configured
+    post.status = "failed"
+    post.error = _NO_CREDS_ERROR
+    post.updated_at = _utc_now_iso()
+    return post

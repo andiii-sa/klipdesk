@@ -1,0 +1,307 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  deleteBumper,
+  deleteFont,
+  disconnectOAuth,
+  getBumperUrl,
+  getFontUrl,
+  getOAuthStatus,
+  listBumpers,
+  listFonts,
+  startOAuth,
+  uploadBumper,
+  uploadFont,
+} from "../api/client";
+
+function realJsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("Brand Kit Font and Bumper URL builders", () => {
+  beforeEach(() => {
+    vi.stubGlobal("window", {});
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("handles null, undefined, empty string, and URL encoding for getFontUrl", () => {
+    expect(getFontUrl(null)).toBe("");
+    expect(getFontUrl(undefined)).toBe("");
+    expect(getFontUrl("")).toBe("");
+    expect(getFontUrl("Montserrat-ExtraBold.ttf")).toBe(
+      "/api/fonts/Montserrat-ExtraBold.ttf",
+    );
+    expect(getFontUrl("Brand Font #1 + Bold.otf")).toBe(
+      "/api/fonts/Brand%20Font%20%231%20%2B%20Bold.otf",
+    );
+  });
+
+  it("handles null, undefined, empty string, and URL encoding for getBumperUrl", () => {
+    expect(getBumperUrl(null)).toBe("");
+    expect(getBumperUrl(undefined)).toBe("");
+    expect(getBumperUrl("")).toBe("");
+    expect(getBumperUrl("intro_brand.mp4")).toBe("/api/bumpers/intro_brand.mp4");
+    expect(getBumperUrl("Intro Clip #2 (9:16).mp4")).toBe(
+      "/api/bumpers/Intro%20Clip%20%232%20(9%3A16).mp4",
+    );
+  });
+
+  it("prefixes getFontUrl and getBumperUrl with desktop apiBaseUrl when present", () => {
+    vi.stubGlobal("window", {
+      klipdeskDesktop: {
+        apiBaseUrl: "http://127.0.0.1:8765",
+      },
+    });
+
+    expect(getFontUrl("Custom Font.ttf")).toBe(
+      "http://127.0.0.1:8765/api/fonts/Custom%20Font.ttf",
+    );
+    expect(getBumperUrl("Outro Bumper.mp4")).toBe(
+      "http://127.0.0.1:8765/api/bumpers/Outro%20Bumper.mp4",
+    );
+  });
+});
+
+describe("Brand Kit Fonts, Bumpers, and 1-Click OAuth HTTP contracts", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("listFonts fetches /api/fonts and returns array items", async () => {
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse([
+        {
+          filename: "Montserrat_Bold.ttf",
+          display_name: "Montserrat Bold",
+          size_bytes: 124800,
+        },
+      ]),
+    );
+
+    const fonts = await listFonts();
+    expect(fonts).toHaveLength(1);
+    expect(fonts[0].filename).toBe("Montserrat_Bold.ttf");
+    expect(fonts[0].display_name).toBe("Montserrat Bold");
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/fonts");
+    expect(init).toBeUndefined();
+  });
+
+  it("uploadFont posts FormData with file key to /api/fonts/upload", async () => {
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse({
+        filename: "StudioDisplay.ttf",
+        display_name: "StudioDisplay",
+        size_bytes: 51200,
+      }),
+    );
+
+    const fontFile = new File(["fake-ttf-bytes"], "StudioDisplay.ttf", {
+      type: "font/ttf",
+    });
+    const uploaded = await uploadFont(fontFile);
+
+    expect(uploaded.filename).toBe("StudioDisplay.ttf");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/fonts/upload");
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBeInstanceOf(FormData);
+    const fd = init?.body as FormData;
+    const entry = fd.get("file");
+    expect(entry).toBeInstanceOf(File);
+    expect((entry as File).name).toBe("StudioDisplay.ttf");
+  });
+
+  it("deleteFont sends DELETE to encoded /api/fonts/{filename}", async () => {
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse({ deleted: true, filename: "Brand Font #1.ttf" }),
+    );
+
+    const res = await deleteFont("Brand Font #1.ttf");
+    expect(res.deleted).toBe(true);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/fonts/Brand%20Font%20%231.ttf");
+    expect(init?.method).toBe("DELETE");
+  });
+
+  it("listBumpers fetches /api/bumpers and returns metadata items", async () => {
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse([
+        {
+          filename: "intro_logo.mp4",
+          size_bytes: 409600,
+          duration: 1.5,
+          width: 1080,
+          height: 1920,
+        },
+      ]),
+    );
+
+    const bumpers = await listBumpers();
+    expect(bumpers).toHaveLength(1);
+    expect(bumpers[0].filename).toBe("intro_logo.mp4");
+    expect(bumpers[0].duration).toBe(1.5);
+    expect(bumpers[0].width).toBe(1080);
+    expect(bumpers[0].height).toBe(1920);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/bumpers");
+    expect(init).toBeUndefined();
+  });
+
+  it("uploadBumper posts FormData with file key to /api/bumpers/upload", async () => {
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse({
+        filename: "outro_cta.mp4",
+        size_bytes: 204800,
+        duration: 0.5,
+        width: 160,
+        height: 90,
+      }),
+    );
+
+    const bumperFile = new File(["fake-mp4-bytes"], "outro_cta.mp4", {
+      type: "video/mp4",
+    });
+    const uploaded = await uploadBumper(bumperFile);
+
+    expect(uploaded.filename).toBe("outro_cta.mp4");
+    expect(uploaded.duration).toBe(0.5);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/bumpers/upload");
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBeInstanceOf(FormData);
+    const fd = init?.body as FormData;
+    const entry = fd.get("file");
+    expect(entry).toBeInstanceOf(File);
+    expect((entry as File).name).toBe("outro_cta.mp4");
+  });
+
+  it("deleteBumper sends DELETE to encoded /api/bumpers/{filename}", async () => {
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse({ deleted: true, filename: "outro #2.mp4" }),
+    );
+
+    const res = await deleteBumper("outro #2.mp4");
+    expect(res.deleted).toBe(true);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/bumpers/outro%20%232.mp4");
+    expect(init?.method).toBe("DELETE");
+  });
+
+  it("getOAuthStatus, startOAuth, and disconnectOAuth use expected HTTP endpoints", async () => {
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse([
+        {
+          provider: "youtube",
+          connected: true,
+          account_name: "KlipDesk Studio",
+          expires_at: "2026-12-27T12:00:00Z",
+          has_client_config: true,
+          scopes: ["https://www.googleapis.com/auth/youtube.upload"],
+        },
+        {
+          provider: "tiktok",
+          connected: false,
+          account_name: "",
+          expires_at: null,
+          has_client_config: false,
+          scopes: [],
+        },
+        {
+          provider: "instagram",
+          connected: false,
+          account_name: "",
+          expires_at: null,
+          has_client_config: false,
+          scopes: [],
+        },
+      ]),
+    );
+
+    const statuses = await getOAuthStatus();
+    expect(statuses).toHaveLength(3);
+    expect(statuses[0].provider).toBe("youtube");
+    expect(statuses[0].connected).toBe(true);
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/oauth/status");
+
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse({
+        auth_url:
+          "https://accounts.google.com/o/oauth2/v2/auth?code_challenge_method=S256&state=abc123",
+        state: "abc123",
+        redirect_uri: "http://127.0.0.1:8000/api/oauth/youtube/callback",
+      }),
+    );
+
+    const started = await startOAuth("youtube");
+    expect(started.state).toBe("abc123");
+    expect(started.auth_url).toContain("code_challenge_method=S256");
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/oauth/youtube/start");
+    expect(fetchMock.mock.calls[1][1]?.method).toBe("POST");
+
+    fetchMock.mockResolvedValueOnce(
+      realJsonResponse({
+        disconnected: true,
+        provider: "tiktok",
+      }),
+    );
+
+    const disconnected = await disconnectOAuth("tiktok");
+    expect(disconnected).toEqual({ disconnected: true, provider: "tiktok" });
+    expect(fetchMock.mock.calls[2][0]).toBe("/api/oauth/tiktok/disconnect");
+    expect(fetchMock.mock.calls[2][1]?.method).toBe("POST");
+  });
+
+  it("handles HTTP 400 with real Response objects without Body has already been read errors", async () => {
+    // 1. Real Response with JSON detail
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          detail:
+            "Isi Client ID dan Client Secret YouTube di Settings terlebih dahulu sebelum login 1-klik.",
+        }),
+        {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+    await expect(startOAuth("youtube")).rejects.toThrow(
+      "Isi Client ID dan Client Secret YouTube di Settings terlebih dahulu sebelum login 1-klik.",
+    );
+
+    // 2. Real Response with plain-text non-JSON body (triggers fallback without re-reading body stream)
+    fetchMock.mockResolvedValueOnce(
+      new Response("File font tidak valid atau korup.", {
+        status: 400,
+        headers: { "Content-Type": "text/plain" },
+      }),
+    );
+    const badFont = new File(["corrupt"], "bad.ttf", { type: "font/ttf" });
+    await expect(uploadFont(badFont)).rejects.toThrow(
+      "File font tidak valid atau korup.",
+    );
+
+    // 3. Real Response with empty body falls back cleanly to HTTP 400
+    fetchMock.mockResolvedValueOnce(new Response("", { status: 400 }));
+    await expect(disconnectOAuth("tiktok")).rejects.toThrow("HTTP 400");
+  });
+});

@@ -1,0 +1,86 @@
+{
+  "name": "clipper-desktop",
+  "private": true,
+  "version": "1.2.0",
+  "description": "KlipDesk macOS Desktop App (Electron + React + FastAPI)",
+  "main": "main.cjs",
+  "scripts": {
+    "dev": "KLIPDESK_DEV_URL=http://127.0.0.1:5173 electron .",
+    "start": "electron .",
+    "pack:mac": "electron-builder --mac dir --arm64",
+    "dist:mac": "electron-builder --mac dmg --arm64",
+    "stage:standalone": "bash ./scripts/stage-standalone.sh",
+    "pack:standalone": "bash ./scripts/stage-standalone.sh && electron-builder --mac dir --arm64",
+    "build:standalone": "bash ./scripts/stage-standalone.sh && electron-builder --mac dmg --arm64"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.klipdesk.studio",
+    "productName": "KlipDesk",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.video",
+      "icon": "build/icon.icns",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "identity": null
+    },
+    "extraResources": [
+      {
+        "from": "../frontend/dist",
+        "to": "frontend-dist",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../backend/app",
+        "to": "backend/app",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc"
+        ]
+      },
+      {
+        "from": "../backend/pyproject.toml",
+        "to": "backend/pyproject.toml"
+      },
+      {
+        "from": "vendor",
+        "to": "vendor",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc"
+        ]
+      }
+    ]
+  }
+}
