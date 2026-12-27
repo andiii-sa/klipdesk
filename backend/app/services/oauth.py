@@ -10,7 +10,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -223,7 +223,7 @@ def create_auth_url(provider: str, settings: AppSettings, redirect_uri: str) -> 
             "expires_at": now_ts + STATE_TTL_SECONDS,
         }
 
-    auth_url = f"{cfg['auth_url']}?{urlencode(params)}"
+    auth_url = f"{cfg['auth_url']}?{urlencode(params, safe='', quote_via=quote)}"
     return {
         "auth_url": auth_url,
         "state": state,

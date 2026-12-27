@@ -254,6 +254,8 @@ def test_oauth_one_click_pkce_flow_masking_xss_and_disconnect(
     state = start_body["state"]
     auth_url = start_body["auth_url"]
     assert state
+    assert "+" not in auth_url
+    assert "%20" in auth_url
     parsed = urlparse(auth_url)
     query = parse_qs(parsed.query)
     assert parsed.netloc == "accounts.google.com"
