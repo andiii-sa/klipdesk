@@ -99,10 +99,13 @@ def _purge_expired_states_locked(now_ts: Optional[float] = None) -> None:
         _PENDING_STATES.pop(k, None)
 
 
-def _generate_pkce_pair() -> tuple[str, str]:
+def _generate_pkce_pair(use_hex: bool = False) -> tuple[str, str]:
     code_verifier = secrets.token_urlsafe(48)
     digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
-    code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    if use_hex:
+        code_challenge = digest.hex()
+    else:
+        code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
     return code_verifier, code_challenge
 
 
@@ -176,7 +179,7 @@ def create_auth_url(provider: str, settings: AppSettings, redirect_uri: str) -> 
 
     client_id, _ = _get_client_credentials(prov, settings)
     state = secrets.token_urlsafe(24)
-    code_verifier, code_challenge = _generate_pkce_pair()
+    code_verifier, code_challenge = _generate_pkce_pair(use_hex=(prov == "tiktok"))
     scope_str = cfg["scope_sep"].join(cfg["scopes"])
 
     if prov == "youtube":
@@ -223,7 +226,8 @@ def create_auth_url(provider: str, settings: AppSettings, redirect_uri: str) -> 
             "expires_at": now_ts + STATE_TTL_SECONDS,
         }
 
-    auth_url = f"{cfg['auth_url']}?{urlencode(params, safe='', quote_via=quote)}"
+    query_safe = "," if prov == "tiktok" else ""
+    auth_url = f"{cfg['auth_url']}?{urlencode(params, safe=query_safe, quote_via=quote)}"
     return {
         "auth_url": auth_url,
         "state": state,
