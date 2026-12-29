@@ -83,6 +83,7 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
   const [tiktokClientSecret, setTiktokClientSecret] = useState("");
   const [metaAppId, setMetaAppId] = useState("");
   const [metaAppSecret, setMetaAppSecret] = useState("");
+  const [youtubeDataKey, setYoutubeDataKey] = useState("");
   const [oauthStatuses, setOauthStatuses] = useState<OAuthConnectionStatus[]>([]);
   const [loadingOauth, setLoadingOauth] = useState(false);
   const [busyOauthProvider, setBusyOauthProvider] = useState<OAuthProvider | null>(null);
@@ -155,7 +156,7 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
     setTiktokClientKey(settings.tiktok_client_key || "");
     setTiktokClientSecret(settings.tiktok_client_secret || "");
     setMetaAppId(settings.meta_app_id || "");
-    setMetaAppSecret(settings.meta_app_secret || "");
+    setYoutubeDataKey("");
     setWatchFolderEnabled(Boolean(settings.watch_folder_enabled));
     setWatchFolderPath(settings.watch_folder_path || "");
     setWatchFolderAutoRenderTopN(
@@ -263,7 +264,7 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
     youtube_client_secret: youtubeClientSecret.trim(),
     tiktok_client_key: tiktokClientKey.trim(),
     tiktok_client_secret: tiktokClientSecret.trim(),
-    meta_app_id: metaAppId.trim(),
+    // key stays in Electron safeStorage, never backend settings
     meta_app_secret: metaAppSecret.trim(),
     watch_folder_enabled: watchFolderEnabled,
     watch_folder_path: watchFolderPath.trim(),
@@ -271,19 +272,12 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
   });
 
   const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    setFeedback(null);
+    e.preventDefault(); setSaving(true); setFeedback(null);
     try {
-      const updated = await api.updateSettings(buildSettingsPayload());
-      onSaved(updated);
-      void loadOauthStatus();
-      setFeedback({ kind: "ok", text: "Pengaturan disimpan secara lokal di data/settings.json." });
-    } catch (err) {
-      setFeedback({ kind: "error", text: err instanceof Error ? err.message : "Gagal menyimpan pengaturan." });
-    } finally {
-      setSaving(false);
-    }
+      if (youtubeDataKey && window.klipdeskDesktop?.setYouTubeApiKey) { await window.klipdeskDesktop.setYouTubeApiKey(youtubeDataKey); setYoutubeDataKey(""); }
+      const payload = buildSettingsPayload(); delete payload.youtube_data_api_key_encrypted;
+      const updated = await api.updateSettings(payload); onSaved(updated); void loadOauthStatus(); setFeedback({kind:"ok",text:"Pengaturan disimpan."});
+    } catch (err) { setFeedback({kind:"error",text:err instanceof Error?err.message:"Gagal menyimpan pengaturan."}); } finally { setSaving(false); }
   };
 
   const handleTest = async () => {
@@ -502,6 +496,7 @@ export function SettingsModal({ open, settings, oauthRefreshNonce = 0, onClose, 
               <span>{feedback.text}</span>
             </div>
           )}
+          <section className="dialog-section"><h3>YouTube Data API</h3><label className="field-label" htmlFor="youtube-data-key">API key</label><input id="youtube-data-key" type="password" className="text-input mono" value={youtubeDataKey} onChange={e=>setYoutubeDataKey(e.target.value)} placeholder="AIza..." autoComplete="new-password"/><div className="field-row"><button type="button" className="btn btn-sm" onClick={()=>void window.klipdeskDesktop?.testYouTubeApiKey?.().then(()=>setFeedback({kind:"ok",text:"YouTube API key terkonfigurasi."})).catch(e=>setFeedback({kind:"error",text:e.message}))}>Test koneksi</button><button type="button" className="btn btn-sm" onClick={()=>void window.klipdeskDesktop?.clearYouTubeApiKey?.().then(()=>setFeedback({kind:"ok",text:"API key dihapus."}))}>Hapus key</button></div></section>
 
           <section className="dialog-section">
             <h3>1. Analisis Konteks & Penilaian Klip (LLM)</h3>

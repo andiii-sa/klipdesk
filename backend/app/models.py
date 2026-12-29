@@ -31,6 +31,7 @@ class AppSettings(BaseModel):
     tiktok_client_secret: str = ""
     meta_app_id: str = ""
     meta_app_secret: str = ""
+    youtube_data_api_key_encrypted: str = ""
 
 
 class SettingsUpdate(BaseModel):
@@ -58,7 +59,7 @@ class SettingsUpdate(BaseModel):
     youtube_client_secret: Optional[str] = None
     tiktok_client_key: Optional[str] = None
     tiktok_client_secret: Optional[str] = None
-    meta_app_id: Optional[str] = None
+    youtube_data_api_key_encrypted: Optional[str] = None
     meta_app_secret: Optional[str] = None
 
 

@@ -88,6 +88,7 @@ export interface AppSettings {
   youtube_client_id?: string;
   youtube_client_secret?: string;
   has_youtube_client_secret?: boolean;
+  youtube_data_api_key_encrypted?: string;
   tiktok_client_key?: string;
   tiktok_client_secret?: string;
   has_tiktok_client_secret?: boolean;
@@ -556,6 +557,20 @@ export interface KlipDeskDesktopBridge {
   revealInFinder: (filePath: string) => Promise<boolean>;
   openExternal: (url: string) => Promise<boolean>;
   openLogsFolder?: () => Promise<boolean>;
+  setYouTubeApiKey?: (key: string) => Promise<{ configured: boolean }>;
+  testYouTubeApiKey?: () => Promise<{ configured: boolean }>;
+  clearYouTubeApiKey?: () => Promise<{ configured: boolean }>;
+  refreshViralRadar?: (request: {
+    keywords: string[];
+    region_code: string;
+    language_code: string;
+    max_results?: number;
+    published_within?: string;
+    min_duration_seconds?: number;
+    max_duration_seconds?: number;
+    category_id?: string;
+    radar?: unknown;
+  }) => Promise<Array<Record<string, unknown>>>;
   onMenuAction: (cb: (action: "open-settings" | "new-video" | "pick-video") => void) => () => void;
 }
 

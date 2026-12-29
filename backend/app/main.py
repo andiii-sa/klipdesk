@@ -2744,3 +2744,35 @@ def serve_media_endpoint(project_id: str, asset_path: str):
     if not target.is_relative_to(base) or target == base or not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="File media tidak ditemukan.")
     return FileResponse(path=target)
+from app.services import viral_radar
+from app.store import get_store_connection
+viral_radar.init(get_store_connection())
+class RadarRequest(BaseModel):
+    name: str = "Podcast Indonesia"
+    sources: dict = {"keywords": ["podcast"], "region_code": "ID", "language_code": "id"}
+    filters: dict = {"published_within_hours": 168, "min_duration_seconds": 300, "max_results": 50}
+@app.get("/api/viral-radars")
+async def list_viral_radars(): return viral_radar.list_radars(get_store_connection())
+@app.post("/api/viral-radars")
+async def create_viral_radar(req: RadarRequest): return {"id": viral_radar.create_radar(get_store_connection(), req.model_dump())}
+@app.post("/api/viral-radars/{radar_id}/refresh")
+async def refresh_viral_radar(radar_id: str):
+    encrypted = getattr(load_settings(), "youtube_data_api_key_encrypted", "")
+    if not encrypted:
+        raise HTTPException(status_code=400, detail="YouTube Data API key belum dikonfigurasi.")
+    raise HTTPException(status_code=503, detail="Electron safeStorage bridge required; key is never stored plaintext.")
+    try: return await viral_radar.refresh(get_store_connection(), radar_id, key)
+    except RuntimeError as exc: raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except Exception as exc: raise HTTPException(status_code=502, detail="Refresh YouTube gagal; data cache tetap tersedia.") from exc
+@app.get("/api/viral-radars/{radar_id}/videos")
+async def viral_videos(radar_id: str, sort: str = "momentum"): return viral_radar.list_videos(get_store_connection(), radar_id, sort)
+@app.post("/api/viral-radars/{radar_id}/candidates")
+async def persist_viral_candidates(radar_id: str, payload: list[dict]):
+    viral_radar.persist_candidates(get_store_connection(), radar_id, payload); return {"count": min(len(payload),50)}
+@app.patch("/api/viral-radars/{radar_id}/videos/{video_id}")
+async def flag_viral_video(radar_id: str, video_id: str, payload: dict):
+    field = "is_bookmarked" if payload.get("bookmark") is not None else "is_dismissed"
+    viral_radar.set_flag(get_store_connection(), radar_id, video_id, field, payload.get("bookmark", payload.get("dismiss", False)))
+    return {"ok": True}
+@app.delete("/api/viral-radars/{radar_id}/history")
+async def clear_viral_history(radar_id: str): viral_radar.delete_history(get_store_connection(), radar_id); return {"ok": True}

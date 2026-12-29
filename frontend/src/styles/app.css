@@ -2598,7 +2598,64 @@ dialog.app-dialog::backdrop {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   max-width: min(420px, calc(100vw - 32px));
 }
+.viral-radar {
+  gap: 18px;
+  padding: 20px;
+  background: linear-gradient(135deg, rgba(35, 41, 51, 0.72), rgba(20, 23, 28, 0.96));
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
 
+.viral-radar__header,
+.viral-radar__result-head,
+.viral-radar__item {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.viral-radar__header { justify-content: space-between; }
+.viral-radar__header h2 { margin: 3px 0 4px; font-size: 20px; letter-spacing: -0.025em; }
+.viral-radar__header p { margin: 0; color: var(--ink-secondary); }
+.viral-radar__eyebrow { color: var(--accent-hover); font: 700 10px/1 var(--font-mono); letter-spacing: 0.12em; }
+.viral-radar__controls { display: grid; grid-template-columns: minmax(220px, 2fr) repeat(3, minmax(110px, 1fr)); gap: 10px; padding: 14px; background: rgba(13, 15, 18, 0.48); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+.viral-radar__controls label { min-width: 0; }
+.viral-radar__query { grid-column: span 2; }
+.viral-radar__controls .field-label { display: block; margin-bottom: 5px; font-size: 11px; color: var(--ink-muted); }
+.viral-radar__result-head { justify-content: space-between; padding: 4px 2px; color: var(--ink-primary); font-size: 12px; font-weight: 700; }
+.viral-radar__results { display: grid; gap: 8px; }
+.viral-radar__item { align-items: flex-start; padding: 14px; background: var(--bg-panel); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); transition: border-color 150ms ease, background-color 150ms ease; }
+.viral-radar__item:hover { background: var(--bg-elevated); border-color: var(--border-strong); }
+.viral-radar__rank { color: var(--accent-hover); font: 700 12px var(--font-mono); padding-top: 2px; }
+.viral-radar__item-main { min-width: 0; flex: 1; display: grid; gap: 5px; }
+.viral-radar__item-main a { color: var(--ink-primary); text-decoration: none; }
+.viral-radar__item-main a:hover { color: var(--accent-hover); }
+.viral-radar__item-actions { display: flex; gap: 7px; margin-top: 4px; }
+.viral-radar__score { min-width: 70px; text-align: right; color: var(--accent-hover); }
+.viral-radar__score strong { display: block; font: 700 18px var(--font-mono); }
+.viral-radar__score span { color: var(--ink-muted); font-size: 10px; }
+.viral-radar__empty { display: grid; gap: 5px; padding: 32px 20px; text-align: center; border: 1px dashed var(--border-strong); border-radius: var(--radius-md); color: var(--ink-secondary); }
+.viral-radar__empty strong { color: var(--ink-primary); }
+@media (max-width: 760px) {
+  .viral-radar { padding: 14px; }
+  .viral-radar__header { align-items: flex-start; flex-direction: column; }
+  .viral-radar__search { width: 100%; }
+  .viral-radar__controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .viral-radar__query { grid-column: 1 / -1; }
+  .viral-radar__result-head { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .viral-radar__score { min-width: 58px; }
+}
+
+.viral-radar__results { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.viral-radar__item { position: relative; display: block; overflow: hidden; padding: 0; }
+.viral-radar__thumb { position: relative; display: block; aspect-ratio: 16 / 9; overflow: hidden; background: var(--bg-well); color: var(--ink-muted); text-decoration: none; }
+.viral-radar__thumb img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform 180ms ease; }
+.viral-radar__thumb:hover img { transform: scale(1.03); }
+.viral-radar__thumb span { display: grid; height: 100%; place-items: center; font: 11px var(--font-mono); }
+.viral-radar__thumb b { position: absolute; left: 10px; bottom: 10px; padding: 4px 7px; border-radius: var(--radius-xs); background: rgba(13, 15, 18, 0.82); color: var(--accent-hover); font: 700 11px var(--font-mono); }
+.viral-radar__item-main { padding: 14px; }
+.viral-radar__score { position: absolute; right: 14px; bottom: 14px; }
+@media (max-width: 760px) { .viral-radar__results { grid-template-columns: 1fr; } }
 .toast-bar.error {
   border-color: rgba(232, 92, 92, 0.55);
   background: #2b181a;

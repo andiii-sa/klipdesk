@@ -257,6 +257,9 @@ def _get_conn_locked() -> sqlite3.Connection:
     _conn_db_path = DB_PATH
     _migrate_legacy_projects_locked(conn)
     return conn
+def get_store_connection() -> sqlite3.Connection:
+    with _lock:
+        return _get_conn_locked()
 
 
 def init_db() -> None:

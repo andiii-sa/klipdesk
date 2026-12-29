@@ -6,6 +6,7 @@ import { IngestDeck } from "./components/IngestDeck";
 import { ProjectRail } from "./components/ProjectRail";
 import { SettingsModal } from "./components/SettingsModal";
 import { StudioView } from "./components/StudioView";
+import { ViralRadar } from './components/ViralRadar';
 import type { AppSettings, BrandKit, Project, ProjectSummary } from "./types";
 
 export default function App() {
@@ -416,12 +417,15 @@ export default function App() {
               onToast={showToast}
             />
           ) : (
-            <IngestDeck
+            <>
+              <ViralRadar />
+              <IngestDeck
               settings={settings}
               pickTriggerSeq={pickTriggerSeq}
               onOpenSettings={() => setSettingsOpen(true)}
               onProjectCreated={handleProjectCreated}
             />
+            </>
           )}
         </main>
       </div>

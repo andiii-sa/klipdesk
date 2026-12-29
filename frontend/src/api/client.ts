@@ -34,6 +34,14 @@ import type {
   WaveformResponse,
   WordCutRange,
 } from "../types";
+export interface ViralVideo { video_id:string; title:string; youtube_url:string; channel_title:string; view_count:number; momentum_score:number; is_bookmarked?:boolean }
+export const viralRadarApi = {
+  list: () => request<any[]>('/api/viral-radars'),
+  videos: (id:string, sort:string) => request<ViralVideo[]>(`/api/viral-radars/${id}/videos?sort=${sort}`),
+  refresh: (id:string) => request<ViralVideo[]>(`/api/viral-radars/${id}/refresh`, {method:'POST'}),
+  flag: (id:string, video:string, payload:object) => request(`/api/viral-radars/${id}/videos/${video}`, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}),
+};
+export const viralRadar = viralRadarApi;
 
 function apiOrigin(): string {
   return window.klipdeskDesktop?.apiBaseUrl || "";
@@ -224,6 +232,11 @@ function unwrapRepurposeKit(raw: unknown): RepurposeKit | null {
 }
 
 export const api = {
+  viralRadarList: viralRadarApi.list,
+  listViralRadars: viralRadarApi.list,
+  listViralVideos: viralRadarApi.videos,
+  refreshViralRadar: viralRadarApi.refresh,
+  flagViralVideo: viralRadarApi.flag,
   health: () => request<{ status: string; ffmpeg: boolean }>("/api/health"),
 
   eventsUrl: () => `${apiOrigin()}/api/events`,

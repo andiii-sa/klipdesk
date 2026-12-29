@@ -510,6 +510,23 @@ function checkHealth(port) {
   });
 }
 
+function checkBackendCompatibility(port) {
+  return new Promise((resolve) => {
+    const req = http.get(
+      { host: "127.0.0.1", port, path: "/api/settings", timeout: 1200 },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode === 200));
+      },
+    );
+    req.on("error", () => resolve(false));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
 function findFreePort(preferred = 8000) {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -716,12 +733,12 @@ async function startOwnedBackendOnPort(port) {
 }
 
 async function ensureBackendRunning() {
-  // Reuse already-running healthy KlipDesk backend on 8000 if present
-  if (await checkHealth(8000)) {
+  // Reuse port 8000 only when health and settings endpoints both work.
+  if (await checkHealth(8000) && await checkBackendCompatibility(8000)) {
     activeApiPort = 8000;
     backendOwnedByElectron = false;
     backendReadyOnce = true;
-    logInfo("Menggunakan backend KlipDesk yang sudah berjalan di port 8000.", "lifecycle");
+    logInfo("Menggunakan backend KlipDesk kompatibel yang sudah berjalan di port 8000.", "lifecycle");
     return activeApiPort;
   }
 
@@ -1133,7 +1150,45 @@ ipcMain.handle("klipdesk:decrypt-secret", async (_event, payload) => {
   }
   return payload;
 });
+const YOUTUBE_KEY_FILE = () => path.join(app.getPath("userData"), "youtube-data-api-key.enc");
+ipcMain.handle("klipdesk:set-youtube-api-key", async (_event, plaintext) => {
+  if (typeof plaintext !== "string" || !plaintext.trim()) throw new Error("YouTube API key kosong");
+  if (!safeStorage.isEncryptionAvailable()) throw new Error("safeStorage tidak tersedia");
+  const blob = `${SAFE_STORAGE_PREFIX}${safeStorage.encryptString(plaintext.trim()).toString("base64")}`;
+  const file = YOUTUBE_KEY_FILE(); fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, blob, { encoding: "utf8", mode: 0o600 }); return { configured: true };
+});
+ipcMain.handle("klipdesk:clear-youtube-api-key", async () => { fs.rmSync(YOUTUBE_KEY_FILE(), { force: true }); return { configured: false }; });
+ipcMain.handle("klipdesk:test-youtube-api-key", async () => {
+  const file = YOUTUBE_KEY_FILE(); if (!fs.existsSync(file)) throw new Error("YouTube API key belum dikonfigurasi");
+  let key; try { const blob=fs.readFileSync(file,"utf8"); if(!blob.startsWith(SAFE_STORAGE_PREFIX)||!safeStorage.isEncryptionAvailable()) throw new Error(); key=safeStorage.decryptString(Buffer.from(blob.slice(SAFE_STORAGE_PREFIX.length),"base64")); } catch { throw new Error("YouTube API key invalid or unavailable"); }
+  const u=new URL("https://www.googleapis.com/youtube/v3/videos"); u.search=new URLSearchParams({part:"id",id:"dQw4w9WgXcQ",key}).toString(); const res=await fetch(u); if(!res.ok) throw new Error(res.status===403?"YouTube API key rejected or quota exceeded":`YouTube test failed (${res.status})`); return {configured:true};
+});
 
+ipcMain.handle("klipdesk:refresh-viral-radar", async (_event, radar) => {
+  if (!radar || typeof radar !== "object") throw new Error("Invalid radar request");
+  const file = YOUTUBE_KEY_FILE();
+  if (!fs.existsSync(file)) throw new Error("YouTube API key belum dikonfigurasi");
+  let key;
+  try {
+    const blob = fs.readFileSync(file, "utf8");
+    if (!blob.startsWith(SAFE_STORAGE_PREFIX) || !safeStorage.isEncryptionAvailable()) throw new Error("Secure storage unavailable");
+    key = safeStorage.decryptString(Buffer.from(blob.slice(SAFE_STORAGE_PREFIX.length), "base64"));
+  } catch { throw new Error("YouTube API key invalid or unavailable"); }
+  const keywords = Array.isArray(radar.keywords) ? radar.keywords.slice(0, 10) : ["podcast"];
+  const out = [];
+  try {
+    for (const q of keywords) {
+      const u = new URL("https://www.googleapis.com/youtube/v3/search");
+      const age = radar.published_within && radar.published_within !== "all" ? ({"1h":"PT1H","6h":"PT6H","24h":"P1D","7d":"P7D","30d":"P30D"}[radar.published_within] || "P7D") : "";
+      u.search = new URLSearchParams({ part: "snippet", type: "video", q: String(q), maxResults: String(Math.min(Number(radar.max_results)||50,50)), regionCode: radar.region_code || "ID", relevanceLanguage: radar.language_code || "id", ...(age ? { publishedAfter: new Date(Date.now() - ({"1h":3600000,"6h":21600000,"24h":86400000,"7d":604800000,"30d":2592000000}[radar.published_within] || 604800000)).toISOString() } : {}), ...(radar.category_id ? { videoCategoryId: String(radar.category_id) } : {}), key }).toString();
+      const res = await fetch(u); if (!res.ok) throw new Error(res.status === 403 ? "YouTube quota or API key rejected" : `YouTube request failed (${res.status})`);
+      const data = await res.json(); for (const item of data.items || []) { const id = item.id?.videoId; if (id) out.push({ video_id: id, title: item.snippet?.title || "", channel_title: item.snippet?.channelTitle || "", thumbnail_url: item.snippet?.thumbnails?.high?.url || item.snippet?.thumbnails?.medium?.url || item.snippet?.thumbnails?.default?.url || "", published_at: item.snippet?.publishedAt || "", youtube_url: `https://www.youtube.com/watch?v=${id}` }); }
+    }
+    const ids=[...new Set(out.map(v=>v.video_id))].slice(0,50); if(ids.length){const d=new URL("https://www.googleapis.com/youtube/v3/videos");d.search=new URLSearchParams({part:"snippet,statistics,contentDetails",id:ids.join(","),key}).toString();const dr=await fetch(d);if(!dr.ok)throw new Error(dr.status===403?"YouTube quota or API key rejected":`YouTube details failed (${dr.status})`);const details=await dr.json();const map=new Map((details.items||[]).map(v=>[v.id,v]));for(const v of out){const x=map.get(v.video_id);if(x){v.view_count=Number(x.statistics?.viewCount||0);v.like_count=Number(x.statistics?.likeCount||0);v.comment_count=Number(x.statistics?.commentCount||0);v.duration=x.contentDetails?.duration||"";}}}
+  } catch (err) { throw new Error(err instanceof Error ? err.message : "YouTube network error"); }
+  return out.slice(0, 50);
+});
 ipcMain.handle("klipdesk:reveal-in-finder", async (_event, filePath) => {
   if (!filePath || typeof filePath !== "string") return false;
   if (!fs.existsSync(filePath)) return false;
